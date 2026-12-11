@@ -76,2389 +76,333 @@ package.preload['lib.afh_config_io'] = function()
     return M
 end
 
-package.preload["lib.afh_chat_filter"] = function(...)
--- Arizona advertisement formats documented by qrluke/adblock.
--- Source https://github.com/qrluke/adblock/blob/master/!adblock.lua
--- Server text and this module use CP1251.
-local F = {}
-local AD_COLOR = 1941201407
-
-local function clean(text)
-    return (text:gsub('{%x%x%x%x%x%x%x%x}', ''):gsub('{%x%x%x%x%x%x}', '')
-        :gsub('%s+', ' '):match('^%s*(.-)%s*$'))
-end
-
-local function category(text, color)
-    if type(text) ~= 'string' then return false end
-    local line = clean(text)
-    -- VIP advertisements retain the same sender and phone fields.
-    line = line:gsub('^:uf23c:%s*', ''):gsub('^%[VIP%]%s*', '')
-    if line:match('^Объявление: .+ Отправил[а]?: [%w_%.%[%]%(%)$@=]+%[%d+%] Тел%. [%d%-]+%.?$') then
-        return true, 'advertisement'
-    end
-    local unsigned = tonumber(color)
-    if unsigned then unsigned = unsigned % 4294967296 end
-    -- The secondary News line has no advertisement body or telephone number.
-    -- Requiring both its server color and News attribution avoids normal chat.
-    if (unsigned == AD_COLOR or text:find('{C17C2D}', 1, true)) and
-        (line:match('^Объявление .+сотрудник СМИ') or line:match('^Отредактировал[а]? сотрудник СМИ')) then
-        return true, 'editor'
-    end
-    return false
-end
-
-local cfg, host
-local input, flag, errorText
-function F.init(config, context)
-    cfg, host = config, context
-    if type(cfg.chat_filter_rules) ~= 'table' then
-        cfg.chat_filter_rules = {
-            {kind = 'advertisement', enabled = true, label = 'Обычные и VIP-объявления'},
-            {kind = 'editor', enabled = true, label = 'Строки редактора СМИ'}
-        }
-        host.save()
-    end
-end
-
-local function normalized(text)
-    text = host.normalize(text)
-    return host.lower(clean(text))
-end
-
-function F.addRule(text)
-    local phrase = clean(host.normalize(text))
-    if phrase == '' then return false, 'Введите фразу.' end
-    for _, rule in ipairs(cfg.chat_filter_rules) do
-        if rule.phrase and normalized(rule.phrase) == normalized(phrase) then
-            return false, 'Такая фраза уже есть.'
-        end
-    end
-    table.insert(cfg.chat_filter_rules, {phrase = phrase, enabled = true})
-    host.save()
-    return true
-end
-
-function F.shouldHide(text, color)
-    if type(text) ~= 'string' then return false end
-    local normalizedText = host.normalize(text)
-    local body = host.lower(clean(normalizedText))
-    local _, kind = category(normalizedText, color)
-    for _, rule in ipairs(cfg.chat_filter_rules) do
-        if rule.enabled ~= false then
-            if (kind and rule.kind == kind) or
-                (type(rule.phrase) == 'string' and rule.phrase ~= '' and
-                 body:find(normalized(rule.phrase), 1, true)) then
-                return true
-            end
-        end
-    end
-    return false
-end
-
-function F.draw()
-    local imgui, u8 = host.imgui, host.utf8
-    input = input or imgui.new.char[256]()
-    flag = flag or imgui.new.bool()
-    flag[0] = cfg.hide_chat_ads ~= false
-    if imgui.Checkbox(u8('Включить очистку чата'), flag) then
-        cfg.hide_chat_ads = flag[0]
-        host.save()
-    end
-    imgui.TextWrapped('%s', u8('Новые сообщения скрываются при совпадении с любым включённым правилом. Своя фраза ищется в любой части сообщения без учёта регистра.'))
-    imgui.InputTextWithHint('##chat_filter_phrase', u8('Фраза для скрытия'), input, 256)
-    imgui.SameLine()
-    if imgui.Button(u8('Добавить')) then
-        local added, err = F.addRule(host.string(input))
-        errorText = err
-        if added then input[0] = 0 end
-    end
-    if errorText then imgui.TextDisabled('%s', u8(errorText)) end
-    if imgui.BeginChild('##chat_filter_rules', imgui.ImVec2(0, 0), false) then
-        local remove
-        for index, rule in ipairs(cfg.chat_filter_rules) do
-            flag[0] = rule.enabled ~= false
-            if imgui.Checkbox('##chat_rule_' .. index, flag) then
-                rule.enabled = flag[0]
-                host.save()
-            end
-            imgui.SameLine()
-            if imgui.SmallButton(u8('Удалить') .. '##chat_remove_' .. index) then remove = index end
-            imgui.SameLine()
-            imgui.TextWrapped('%s', u8(rule.phrase or rule.label or rule.kind or ''))
-        end
-        if remove then
-            table.remove(cfg.chat_filter_rules, remove)
-            host.save()
-        end
-    end
-    imgui.EndChild()
-end
-
-return F
-
-end
-package.preload["lib.afh_reminder"] = function(...)
--- Reminder logic shared by Anti-Farm Helper. Text is stored in CP1251.
-local R = {move = false}
-local host = {}
-local cfg = {
-    pos = {x = -1, y = 10}, hud = {visible = true},
-    zavod = {anchor_date = '2026-06-02', anchor_bonus = false},
-    obrez = {last_use = 0}, traksa = {last_use = 0},
-    theft = {last_sale = 0}, mask = {last_use = 0},
-    settings = {scale = 1.0, alpha = 0.78, sort = 'default', alert_mins = 5,
-        show_next = true, hide_distant = true, traksa_hide_idle = false, accessory_hud = 'separate'},
-    hide = {}
-}
-R.cfg = cfg
-local previous, fired, flash = {}, {}, {}
-local nextTick = 0
-local configPath
-local rowsCache, rowsSecond
-local function getBool(value, default)
-    if value == nil then return default end
-    return value == true or value == 'true'
-end
-local function getNum(value, default) return tonumber(value) or default end
-local function say(text)
-    if host.chat then host.chat('[Напоминалка] ' .. text) end
-end
-
-local function loadConfig(path)
-    local file = io.open(path, 'r')
-    if not file then return false end
-    local section
-    for line in file:lines() do
-        local name = line:match('^%s*%[([^%]]+)%]%s*$')
-        if name then
-            section = cfg[name]
-        else
-            local key, value = line:match('^%s*([%w_]+)%s*=%s*(.-)%s*$')
-            if section and key then
-                if value == 'true' then value = true
-                elseif value == 'false' then value = false
-                else value = tonumber(value) or value end
-                section[key] = value
-            end
-        end
-    end
-    file:close()
-    return true
-end
-
-function R.save()
-    rowsCache, rowsSecond = nil, nil
-    if not configPath then return false end
-    return require('lib.afh_config_io').saveIni(configPath, cfg)
-end
-
-local EVENTS = {
-    {id='miraj',  name='Мираж',          times={{13,30},{18,25}}, days='daily'},
-    {id='sobir',  name='Собиратели',      times={{20,15}},         days='daily'},
-    {id='lottery',name='Лотерея',         times={{21,10}},         days='daily'},
-    {id='cont',   name='Контейнеры',      times={{15,0},{19,0}},   days='daily'},
-    {id='svalka', name='Свалка',          times={{15,30},{22,10}}, days='daily'},
-    {id='zavod',  name='Бой за завод',    times={{19,30}},         days='daily', bonus=true},
-    {id='priton', name='Бой за притон',   times={{18,20}},         days={7}},
-    {id='vyshki', name='Бой за вышки',    times={{19,10}},         days={6}},
-    {id='guram',  name='Закладки Гурама', times='interval2h',      days='daily'},
-}
-local eventById = {}
-for _, e in ipairs(EVENTS) do eventById[e.id] = e end
-
-local function fmtTime(s)
-    s = math.max(0, math.floor(s))
-    if s < 3600 then
-        return string.format('%02d:%02d', math.floor(s/60), s%60)
-    elseif s < 86400 then
-        return string.format('%d:%02d:%02d', math.floor(s/3600), math.floor(s%3600/60), s%60)
-    else
-        local d = math.floor(s/86400)
-        return string.format('%dd %02d:%02d', d, math.floor((s%86400)/3600), math.floor((s%3600)/60))
-    end
-end
-
-local function getEventStatus(ev)
-    local t   = os.date('*t')
-    local now = t.hour*3600 + t.min*60 + t.sec
-    if ev.times == 'interval2h' then
-        for h = 0, 22, 2 do
-            if h*3600 > now then return h*3600-now, false, string.format('%02d:00',h) end
-        end
-        return 86400-now, false, '00:00'
-    end
-    local todayOk = ev.days == 'daily'
-    if not todayOk then
-        for _, wd in ipairs(ev.days) do
-            if t.wday == wd then todayOk = true; break end
-        end
-    end
-    if todayOk then
-        for _, tm in ipairs(ev.times) do
-            local s = tm[1]*3600 + tm[2]*60
-            if s > now then
-                local nxt = (#ev.times > 1) and string.format('%02d:%02d', tm[1], tm[2]) or nil
-                return s-now, false, nxt
-            end
-        end
-        return nil, true, nil
-    end
-    local daysUntil = 0
-    for d = 1, 7 do
-        local wd = (t.wday-1+d)%7+1
-        for _, target in ipairs(ev.days) do
-            if wd == target then daysUntil = d; break end
-        end
-        if daysUntil > 0 then break end
-    end
-    local first = ev.times[1]
-    return (86400-now)+(daysUntil-1)*86400+first[1]*3600+first[2]*60, false,
-           string.format('%02d:%02d', first[1], first[2])
-end
-
-local function zavodBonus()
-    local d  = cfg.zavod.anchor_date or '2026-06-02'
-    local ab = getBool(cfg.zavod.anchor_bonus, false)
-    local y, mo, day = d:match('(%d+)-(%d+)-(%d+)')
-    if not y then return false end
-    local at = os.time({year=tonumber(y), month=tonumber(mo), day=tonumber(day), hour=12})
-    local t  = os.date('*t')
-    local tt = os.time({year=t.year, month=t.month, day=t.day, hour=12})
-    local diff = math.floor((tt-at)/86400)
-    if diff%2 == 0 then return ab end
-    return not ab
-end
-
-
-R.events = EVENTS
-R.format = fmtTime
-R.bonus = zavodBonus
-R.status = getEventStatus
-
-local timers = {
-    {id = 'obrez', name = 'Обрезы', duration = 3600, section = 'obrez', field = 'last_use', ready = 'ГОТОВЫ'},
-    {id = 'traksa', name = 'Тракса', duration = 120, section = 'traksa', field = 'last_use', ready = 'ГОТОВА'},
-    {id = 'mask', name = 'Маска', duration = 1200, section = 'mask', field = 'last_use', ready = 'ИСТЕКЛА'},
-    {id = 'theft', name = 'Автоугон', duration = 600, section = 'theft', field = 'last_sale', ready = 'ГОТОВО'}
-}
-R.timers = timers
-local function remaining(timer)
-    local accessory = host[timer.id]
-    if accessory then return math.max(0, (tonumber(accessory.ready_at) or 0) - os.time()) end
-    local last = getNum(cfg[timer.section][timer.field], 0)
-    if last <= 0 then return 0 end
-    return math.max(0, math.min(timer.duration, timer.duration - (os.time() - last)))
-end
-
-function R.setMove(value)
-    R.move = value == true
-    if host.setMove then host.setMove(R.move) end
-    if not R.move then R.save() end
-end
-function R.setPosition(x, y)
-    cfg.pos.x, cfg.pos.y = math.floor(x), math.floor(y)
-    R.save()
-end
-function R.toggleBonus()
-    local value = not zavodBonus()
-    cfg.zavod.anchor_date, cfg.zavod.anchor_bonus = os.date('%Y-%m-%d'), value
-    R.save()
-    return value
-end
-
-function R.init(callbacks)
-    host = callbacks or {}
-    local dir = getWorkingDirectory() .. '/config'
-    if not doesDirectoryExist(dir) then createDirectory(dir) end
-    configPath = dir .. '/AFHReminder.ini'
-    local loaded = loadConfig(configPath)
-    if not loaded then loadConfig(dir .. '/ArizonaReminder.ini') end
-    for _, timer in ipairs(timers) do
-        local accessory = host[timer.id]
-        if accessory then
-            local last = getNum(cfg[timer.section][timer.field], 0)
-            if last > 0 then
-                local imported = math.min(os.time() + timer.duration, last + timer.duration)
-                if imported > os.time() and imported > (tonumber(accessory.ready_at) or 0) then
-                    accessory.ready_at = imported
-                    if accessory.save then accessory.save() end
-                end
-            end
-            local readyAt = tonumber(accessory.ready_at) or 0
-            if readyAt > 0 then cfg[timer.section][timer.field] = readyAt - timer.duration end
-        end
-        previous[timer.id] = remaining(timer)
-    end
-    for _, event in ipairs(EVENTS) do previous[event.id] = getEventStatus(event) end
-    if not loaded then R.save() end
-    return R
-end
-
-local function start(id)
-    for _, timer in ipairs(timers) do
-        if timer.id == id then
-            cfg[timer.section][timer.field] = os.time()
-            local accessory = host[id]
-            if accessory and accessory.ready_at ~= os.time() + timer.duration then
-                accessory.ready_at = os.time() + timer.duration
-                if accessory.save then accessory.save() end
-            end
-            previous[id], fired[id], flash[id] = timer.duration, nil, nil
-            R.save()
-            if not host[id] and not getBool(cfg.hide[id], false) then
-                say(timer.name .. ': таймер запущен на ' .. fmtTime(timer.duration) .. '.')
-            end
-            return
-        end
-    end
-end
-
-function R.onMessage(text)
-    local clean = tostring(text or ''):gsub('{%x%x%x%x%x%x%x%x}', ''):gsub('{%x%x%x%x%x%x}', '')
-    clean = clean:gsub('%s+', ' '):match('^%s*(.-)%s*$')
-    if clean:match('^%[Информация%] Время действия маски 20 минут,') then start('mask')
-    elseif clean == '[Информация] Вы начали перевозку угнанного транспорта. Доставьте его в точку сбыта.'
-        or clean == '[Информация] Вы начали взлом транспорта. Нажимайте на "ЛКМ", чтобы взломать замок.' then start('theft')
-    elseif clean == '[Информация] Вы активировали Арбалет Траксы! Первая пуля ослепит игрока на 10 секунд.' then start('traksa')
-    elseif clean:find('запас обрезов', 1, true) then start('obrez')
-    else
-        local mins = clean:match('пройти ещё (%d+) минут')
-        if mins then
-            local seconds = math.min(3600, tonumber(mins) * 60)
-            cfg.obrez.last_use = os.time() - (3600 - seconds)
-            if host.obrez then
-                host.obrez.ready_at = os.time() + seconds
-                if host.obrez.save then host.obrez.save() end
-            end
-            previous.obrez, fired.obrez = seconds, nil
-            R.save()
-            say('Таймер обрезов синхронизирован: ' .. fmtTime(seconds) .. ' осталось.')
-        end
-    end
-end
-
-function R.command(args)
-    local action, id = tostring(args or ''):match('^%s*(%S*)%s*(%S*)')
-    if action == '' then
-        cfg.hud.visible = not getBool(cfg.hud.visible, true)
-        R.save()
-        say('HUD ' .. (cfg.hud.visible and 'показан.' or 'скрыт.'))
-    elseif action == 'help' then
-        if host.openTab then host.openTab() end
-    elseif action == 'reset' then
-        if host.obrez then
-            host.obrez.ready_at = os.time() + 3600
-            if host.obrez.save then host.obrez.save() end
-        end
-        start('obrez')
-        say('Таймер обрезов сброшен.')
-    elseif action == 'move' then
-        R.setMove(not R.move)
-        say(R.move and 'Режим перемещения включён. Перетащи HUD и повтори /rem move.' or 'Позиция сохранена.')
-    elseif action == 'bonus' then
-        say('Бой за завод сегодня: ' .. (R.toggleBonus() and 'С БОНУСОМ' or 'без бонуса'))
-    elseif action == 'check' then
-        for _, timer in ipairs(timers) do
-            if timer.id == id then
-                local seconds = remaining(timer)
-                local known = getNum(cfg[timer.section][timer.field], 0) > 0
-                say(timer.name .. ': ' .. (not known and id ~= 'obrez' and 'таймер ещё не запущен' or (seconds <= 0 and timer.ready or fmtTime(seconds))))
-                return
-            end
-        end
-        local event = eventById[id]
-        if event then
-            local seconds, done, nextText = getEventStatus(event)
-            if done then say('"' .. event.name .. '" - сегодня уже прошло.')
-            else
-                local extra = event.bonus and (zavodBonus() and ' [С БОНУСОМ]' or ' [без бонуса]') or ''
-                say('"' .. event.name .. '"' .. extra .. ' - через ' .. fmtTime(seconds) .. (nextText and (' (' .. nextText .. ')') or ''))
-            end
-        else say('Неизвестный ID: ' .. id .. '. /rem help - список событий.') end
-    else say('/rem help - настройки, /rem check ID, /rem reset, /rem move, /rem bonus.') end
-end
-
-function R.tick()
-    local now = os.time()
-    if now < nextTick then return end
-    nextTick = now + 1
-    local alertSeconds = getNum(cfg.settings.alert_mins, 5) * 60
-    for _, timer in ipairs(timers) do
-        local id, seconds = timer.id, remaining(timer)
-        local accessory = host[id]
-        if accessory and (tonumber(accessory.ready_at) or 0) > now then
-            cfg[timer.section][timer.field] = accessory.ready_at - timer.duration
-        end
-        if (previous[id] or 0) > 0 and seconds <= 0 then
-            flash[id] = os.clock()
-            if not accessory and not getBool(cfg.hide[id], false) then
-                say(id == 'mask' and 'Время действия маски истекло. Маску нужно выбросить.' or 'Автоугон: 10 минут прошло!')
-            end
-        end
-        if seconds > 0 and seconds <= alertSeconds and not fired[id] and not getBool(cfg.hide[id], false) then
-            fired[id] = true
-            say(timer.name .. (id == 'mask' and ': время действия истечёт через ' or ': готовность через ') .. fmtTime(seconds) .. '!')
-        elseif seconds > alertSeconds or seconds <= 0 then fired[id] = nil end
-        previous[id] = seconds
-    end
-    local bonus = zavodBonus()
-    for _, event in ipairs(EVENTS) do
-        local seconds = getEventStatus(event)
-        if seconds and seconds < 300 and previous[event.id] and previous[event.id] >= 300 then flash[event.id] = os.clock() end
-        if seconds and seconds <= alertSeconds then
-            if not fired[event.id] and not getBool(cfg.hide[event.id], false) then
-                fired[event.id] = true
-                say('"' .. event.name .. '"' .. (event.bonus and bonus and ' [С БОНУСОМ]' or '') .. ' через ' .. fmtTime(seconds) .. '!')
-            end
-        else fired[event.id] = nil end
-        previous[event.id] = seconds
-    end
-end
-
-function R.rows()
-    local now = os.time()
-    if rowsCache and rowsSecond == now then return rowsCache end
-    local result = {}
-    for _, timer in ipairs(timers) do
-        local seconds = remaining(timer)
-        local isAccessory = timer.id == 'obrez' or timer.id == 'traksa'
-        if not isAccessory and seconds > 0 and not getBool(cfg.hide[timer.id], false) then
-            result[#result + 1] = {id = timer.id, name = timer.name, time = seconds <= 0 and timer.ready or fmtTime(seconds),
-                seconds = seconds, ready = seconds <= 0, bonus = false, flash = flash[timer.id]}
-        end
-    end
-    local bonus = zavodBonus()
-    for _, event in ipairs(EVENTS) do
-        local seconds, done, nextText = getEventStatus(event)
-        if not getBool(cfg.hide[event.id], false) and not done and seconds and
-            (not getBool(cfg.settings.hide_distant, true) or seconds <= 18000) then
-            local eventBonus = event.bonus and bonus or false
-            result[#result + 1] = {id = event.id, name = event.name .. (eventBonus and ' [БОН]' or ''),
-                time = fmtTime(seconds), nextText = getBool(cfg.settings.show_next, true) and nextText or nil,
-                seconds = seconds, ready = false, bonus = eventBonus, flash = flash[event.id]}
-        end
-    end
-    if cfg.settings.sort == 'time' then
-        table.sort(result, function(a, b)
-            if a.seconds == b.seconds then return a.id < b.id end
-            return a.seconds < b.seconds
-        end)
-    end
-    rowsCache, rowsSecond = result, now
-    return result
-end
-
-return R
-
-end
-package.preload["lib.afh_reminder_ui"] = function(...)
-local imgui = require 'lib.afh_ui_compat'
-local AFH_UI = require 'lib.afh_ui_core'
-local UI = {}
-local R, host
-local controls
-local applyPosition = false
-local events = {
-    {'mask', 'Маска'}, {'theft', 'Автоугон'},
-    {'miraj', 'Мираж'}, {'sobir', 'Собиратели'}, {'lottery', 'Лотерея'},
-    {'cont', 'Контейнеры'}, {'svalka', 'Свалка'}, {'zavod', 'Бой за завод'},
-    {'priton', 'Бой за притон'}, {'vyshki', 'Бой за вышки'}, {'guram', 'Закладки Гурама'}
-}
-
-local function utf8(text)
-    return host.utf8(text)
-end
-
-local function bool(value, default)
-    if value == nil then return default end
-    return value == true or value == 'true'
-end
-
-local function color(r, g, b)
-    return imgui.ImVec4(r, g, b, 1)
-end
-
-local function colors(row)
-    local flash_age = tonumber(row.flash) and os.clock() - tonumber(row.flash)
-    if flash_age and flash_age < (row.ready and 4 or 2.5) and math.floor(flash_age / 0.25) % 2 == 0 then
-        return color(1, 0.85, 0), color(1, 0.85, 0)
-    end
-    if row.ready then return color(0.2, 1, 0.4), color(0.2, 1, 0.4) end
-    local seconds = tonumber(row.seconds) or 0
-    if seconds < 300 then return color(1, 0.25, 0.25), color(1, 0.25, 0.25) end
-    if seconds < 1800 then return color(1, 0.6, 0), color(1, 0.6, 0) end
-    if seconds >= 86400 then return color(0.5, 0.5, 0.5), color(0.5, 0.5, 0.5) end
-    if row.bonus then return color(1, 0.85, 0), color(1, 0.85, 0) end
-    return color(0.9, 0.9, 0.9), color(0.2, 1, 0.4)
-end
-
-local function drawHud(frame)
-    frame.HideCursor = not R.move
-    frame.LockPlayer = false
-    local cfg, rows = R.cfg, R.rows()
-    local scale = math.max(0.5, math.min(2, tonumber(cfg.settings.scale) or 1))
-    local alpha = math.max(0.1, math.min(1, tonumber(cfg.settings.alpha) or 0.78))
-    local display = imgui.GetIO().DisplaySize
-    local x, y = tonumber(cfg.pos.x) or -1, tonumber(cfg.pos.y) or 10
-    local width = 260 * scale
-    if x < 0 then x = display.x - width - 10 end
-    x = math.max(0, math.min(display.x - math.min(width, display.x), x))
-    y = math.max(0, math.min(display.y - 30, y))
-    local flags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-        imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoSavedSettings
-    if not R.move then flags = flags + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoInputs end
-    imgui.SetNextWindowPos(imgui.ImVec2(x, y), R.move and not applyPosition and imgui.Cond.Appearing or imgui.Cond.Always)
-    applyPosition = false
-    imgui.SetNextWindowSize(imgui.ImVec2(width, 0), imgui.Cond.Always)
-    local th = rawget(_G, 'NIO_THEME')
-    imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.05, 0.05, 0.08, (th and th.hud_fill) and th.hud_fill(alpha) or alpha))
-    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.1, 0.75, 1, R.move and 1 or 0))
-    imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, AFH_UI.Theme.window_radius)
-    imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(8, 6))
-    imgui.PushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(4, 3))
-    local opened = AFH_UI.Components.Begin('##AFH_REMINDER_HUD', nil, flags)
-    if opened then
-        if th and th.blur_window then local wp, ws = imgui.GetWindowPos(), imgui.GetWindowSize() pcall(th.blur_window, wp.x, wp.y, ws.x, ws.y, alpha, 5) end
-        imgui.SetWindowFontScale(scale)
-        for _, row in ipairs(rows) do
-            local name_color, time_color = colors(row)
-            local name = utf8(row.name or '')
-            local time = utf8(row.time or '')
-            local next_text = row.nextText and utf8(' ' .. row.nextText) or nil
-            local text_width = imgui.CalcTextSize(time).x
-            local next_width = next_text and imgui.CalcTextSize(next_text).x or 0
-            local right_x = imgui.GetWindowWidth() - 8 - text_width - next_width
-            imgui.TextColored(name_color, '%s', name)
-            imgui.SameLine()
-            imgui.SetCursorPosX(math.max(imgui.GetCursorPosX(), right_x))
-            imgui.TextColored(time_color, '%s', time)
-            if next_text then
-                imgui.SameLine(0, 0)
-                imgui.TextColored(color(0.5, 0.5, 0.5), '%s', next_text)
-            end
-        end
-        if R.move then
-            imgui.Separator()
-            imgui.TextColored(color(0.1, 0.75, 1), '%s', utf8('/rem move - зафиксировать'))
-            local position = imgui.GetWindowPos()
-            cfg.pos.x, cfg.pos.y = position.x, position.y
-        end
-        imgui.SetWindowFontScale(1)
-    end
-    AFH_UI.Components.End()
-    imgui.PopStyleVar(3)
-    imgui.PopStyleColor(2)
-end
-
-function UI.init(reminder, context)
-    R, host = reminder, context
-    controls = {flag = imgui.new.bool(), number = imgui.new.float(), integer = imgui.new.int()}
-    imgui.OnFrame(function()
-        return R and host.spawned() and not isGamePaused() and
-            (bool(R.cfg.hud.visible, true) or R.move)
-    end, drawHud)
-end
-
-local function checkbox(label, group, key, default, invert)
-    local value = bool(group[key], default)
-    controls.flag[0] = value
-    if invert then controls.flag[0] = not value end
-    if AFH_UI.Components.Checkbox(utf8(label), controls.flag) then
-        group[key] = controls.flag[0]
-        if invert then group[key] = not controls.flag[0] end
-        R.save()
-    end
-end
-
-local function slider(label, key, low, high, integer)
-    local value = integer and controls.integer or controls.number
-    value[0] = tonumber(R.cfg.settings[key]) or low
-    local changed
-    if integer then changed = AFH_UI.Components.SliderInt(utf8(label), value, low, high)
-    else changed = AFH_UI.Components.SliderFloat(utf8(label), value, low, high, '%.2f') end
-    if changed then R.cfg.settings[key] = value[0] R.save() end
-end
-
-function UI.drawTab()
-    if not R then return end
-    local cfg = R.cfg
-    if imgui.BeginChild('##AFH_REMINDER_SETTINGS', imgui.ImVec2(0, 0), false) then
-        checkbox('Показывать HUD напоминалки', cfg.hud, 'visible', true)
-        imgui.SameLine()
-        if AFH_UI.Components.Button(utf8(R.move and 'Зафиксировать HUD' or 'Переместить HUD')) then R.setMove(not R.move) end
-        if AFH_UI.Components.Button(utf8'Сбросить позицию HUD') then
-            R.setPosition(-1, 10)
-            applyPosition = true
-        end
-        imgui.Separator()
-        imgui.Text(utf8'События и таймеры')
-        imgui.Columns(2, '##AFH_REMINDER_EVENTS', false)
-        for _, event in ipairs(events) do
-            checkbox(event[2], cfg.hide, event[1], false, true)
-            imgui.NextColumn()
-        end
-        imgui.Columns(1)
-        imgui.Separator()
-        slider('Масштаб HUD', 'scale', 0.5, 2, false)
-        slider('Плотность фона', 'alpha', 0.1, 1, false)
-        slider('Напоминать за минут', 'alert_mins', 1, 60, true)
-        controls.flag[0] = cfg.settings.sort == 'time'
-        if AFH_UI.Components.Checkbox(utf8'Сортировать по времени', controls.flag) then
-            cfg.settings.sort = controls.flag[0] and 'time' or 'default'
-            R.save()
-        end
-        checkbox('Скрывать события дальше 5 часов', cfg.settings, 'hide_distant', true)
-        checkbox('Показывать время следующего сеанса', cfg.settings, 'show_next', true)
-        imgui.Separator()
-        imgui.Text(utf8(R.bonus() and 'Бой за завод сегодня с бонусом' or 'Бой за завод сегодня без бонуса'))
-        if AFH_UI.Components.Button(utf8'Переключить бонус завода') then R.toggleBonus() end
-        imgui.Separator()
-        imgui.TextWrapped('%s', utf8('/rem - показать или скрыть HUD; /rem help - открыть эту вкладку; /rem check ID - проверить событие; /rem move - переместить HUD.'))
-        imgui.TextWrapped('%s', utf8('ID событий: mask, theft, miraj, sobir, lottery, cont, svalka, zavod, priton, vyshki, guram.'))
-    end
-    imgui.EndChild()
-end
-
-return UI
-
-end
-package.preload["lib.afh_game_map"] = function(...)
--- Build the overlay from the radar TXDs selected by the running ModLoader session.
--- No game memory addresses are used. The result is a snapshot refreshed on prepare().
-local M = {}
-local TILE = 128
-local function cacheFolder()
-    local config=getWorkingDirectory()..'/config'
-    if not doesDirectoryExist(config) then createDirectory(config) end
-    local folder=config..'/AntiFarmMap'
-    if not doesDirectoryExist(folder) then createDirectory(folder) end
-    return folder
-end
-local function u16(s, p)
-    local a,b = s:byte(p,p+1)
-    if not b then return nil end
-    return a + b*256
-end
-local function u32(s, p)
-    local a,b,c,d = s:byte(p,p+3)
-    if not d then return nil end
-    return a+b*256+c*65536+d*16777216
-end
-local function le(value, bytes)
-    value = value % (256^bytes)
-    local result = {}
-    for i=1,bytes do
-        result[i]=string.char(value%256)
-        value=math.floor(value/256)
-    end
-    return table.concat(result)
-end
-local function read(path)
-    local f=io.open(path,'rb')
-    if not f then return nil end
-    local data=f:read('*a')
-    f:close()
-    return data
-end
-local function radarId(name)
-    local id = name:lower():match('radar(%d+)%.txd$')
-    id=tonumber(id)
-    if id and id>=0 and id<144 then return id end
-end
-local function sources(base)
-    local selected, archives, paths = {}, {}, {}
-    local log=io.open(base..'/modloader/modloader.log','r')
-    if log then
-        for line in log:lines() do
-            local action,path=line:match('(Installing) file "([^"]+)"')
-            if not action then action,path=line:match('(Uninstalling) file "([^"]+)"') end
-            if path then
-                local id=radarId(path)
-                if id then
-                    if action=='Installing' then selected[id]=base..'/'..path
-                    elseif selected[id]==base..'/'..path then selected[id]=nil end
-                end
-            end
-            local archive=line:match('Opening file for streaming "([^"]+%.img)"')
-            if archive then paths[#paths+1]=base..'/'..archive end
-        end
-        log:close()
-    end
-    if #paths==0 then
-        -- Stock SA stores radar tiles in gta3.img; Arizona also uses gta3_def.img.
-        paths={base..'/models/gta3.img',base..'/models/gta3_def.img'}
-    end
-    for _,path in ipairs(paths) do
-        local file=io.open(path,'rb')
-        if file then
-            local header=file:read(8)
-            if header and header:sub(1,4)=='VER2' then
-                local count=u32(header,5)
-                if count and count<100000 then
-                    for _=1,count do
-                        local entry=file:read(32)
-                        if not entry or #entry<32 then break end
-                        local name=entry:sub(9,32):match('^[^%z]+') or ''
-                        local id=radarId(name)
-                        if id then archives[id]={path=path,offset=u32(entry,1)*2048,size=u16(entry,5)*2048} end
-                    end
-                end
-            end
-            file:close()
-        end
-    end
-    return selected,archives
-end
-local function decodeDXT1(data, offset, width, height)
-    local rows={}
-    for y=1,height do rows[y]={} end
-    local function rgb565(value)
-        local r=math.floor(value/2048)%32
-        local g=math.floor(value/32)%64
-        local b=value%32
-        return {math.floor(b*255/31+0.5),math.floor(g*255/63+0.5),math.floor(r*255/31+0.5),255}
-    end
-    for by=0,math.ceil(height/4)-1 do
-        for bx=0,math.ceil(width/4)-1 do
-            local c0,c1=u16(data,offset),u16(data,offset+2)
-            local codes=u32(data,offset+4)
-            offset=offset+8
-            local colors={rgb565(c0),rgb565(c1),{}, {}}
-            for channel=1,3 do
-                if c0>c1 then
-                    colors[3][channel]=math.floor((2*colors[1][channel]+colors[2][channel])/3)
-                    colors[4][channel]=math.floor((colors[1][channel]+2*colors[2][channel])/3)
-                else
-                    colors[3][channel]=math.floor((colors[1][channel]+colors[2][channel])/2)
-                    colors[4][channel]=0
-                end
-            end
-            colors[3][4],colors[4][4]=255,c0>c1 and 255 or 0
-            for py=0,3 do
-                for px=0,3 do
-                    local index=codes%4+1
-                    codes=math.floor(codes/4)
-                    local x,y=bx*4+px+1,by*4+py+1
-                    if x<=width and y<=height then rows[y][x]=string.char(unpack(colors[index])) end
-                end
-            end
-        end
-    end
-    for y=1,height do rows[y]=table.concat(rows[y]) end
-    return table.concat(rows)
-end
-local function nativePixels(txd, wanted)
-    local function find(kind, start, finish)
-        local pos=start
-        while pos+11<=finish do
-            local size=u32(txd,pos+4)
-            if not size or pos+11+size>finish then return nil end
-            if u32(txd,pos)==kind then return pos+12,size end
-            pos=pos+12+size
-        end
-    end
-    local dict,size=find(22,1,#txd)
-    if not dict then return nil,'TXD dictionary missing' end
-    local texture,ts=find(21,dict,dict+size-1)
-    local data,ds
-    while texture do
-        data,ds=find(1,texture,texture+ts-1)
-        if not data or ds<92 then return nil,'native texture header missing' end
-        local name=txd:sub(data+8,data+39):match('^[^%z]+') or ''
-        if not wanted or name==wanted then break end
-        texture,ts=find(21,texture+ts,dict+size-1)
-    end
-    if not texture then return nil,'native radar texture missing' end
-    local platform=u32(txd,data)
-    local format=u32(txd,data+76)
-    local width,height=u16(txd,data+80),u16(txd,data+82)
-    local depth=txd:byte(data+84)
-    local bytes=u32(txd,data+88)
-    if not width or width<1 or height<1 or width>4096 or height>4096 or
-        not bytes or data+91+bytes>data+ds-1 then
-        return nil,'invalid radar raster dimensions'
-    end
-    if platform==9 and format==0x31545844 then
-        if bytes<math.ceil(width/4)*math.ceil(height/4)*8 then return nil,'incomplete DXT1 raster' end
-        local pixels=decodeDXT1(txd,data+92,width,height)
-        return {data=pixels,offset=1,width=width,height=height}
-    end
-    if platform~=9 or (format~=21 and format~=22) or depth~=32 then
-        return nil,'unsupported radar raster format '..tostring(format)
-    end
-    if bytes<width*height*4 then return nil,'incomplete radar raster' end
-    return {data=txd,offset=data+92,width=width,height=height}
-end
-local function bitmapHeader(width,height)
-    local stride=math.floor((width*3+3)/4)*4
-    local bytes=stride*height
-    return 'BM'..le(54+bytes,4)..le(0,4)..le(54,4)..le(40,4)..
-        le(width,4)..le(-height,4)..le(1,2)..le(24,2)..le(0,4)..le(bytes,4)..
-        le(0,4)..le(0,4)..le(0,4)..le(0,4),stride
-end
-function M.prepare()
-    local base=getWorkingDirectory():gsub('\\','/'):gsub('/moonloader/?$','')
-    local selected,archive=sources(base)
-    local tiles,custom={},0
-    local function fail(message)
-        return nil,message
-    end
-    for id=0,143 do
-        local txd
-        if selected[id] then
-            txd=read(selected[id])
-            if not txd then return fail('Cannot read selected radar TXD: '..selected[id]) end
-            custom=custom+1
-        elseif archive[id] then
-            local entry=archive[id]
-            local file=io.open(entry.path,'rb')
-            if file then
-                file:seek('set',entry.offset)
-                txd=file:read(entry.size)
-                file:close()
-            end
-        end
-        if not txd then return fail('Radar tile missing: '..id) end
-        local raster,err=nativePixels(txd)
-        if not raster then return fail('radar'..id..': '..err) end
-        -- Downsample each tile before retaining it to bound memory use.
-        local rows={}
-        for y=0,TILE-1 do
-            local row={}
-            local sy=math.floor(y*raster.height/TILE)
-            for x=0,TILE-1 do
-                local sx=math.floor(x*raster.width/TILE)
-                local pos=raster.offset+(sy*raster.width+sx)*4
-                row[x+1]=raster.data:sub(pos,pos+2)
-            end
-            rows[y+1]=table.concat(row)
-        end
-        tiles[id]=rows
-        if type(wait)=='function' and id%12==11 then wait(0) end
-    end
-    local width=TILE*12
-    local header=bitmapHeader(width,width)
-    local folder=cacheFolder()
-    local path=folder..'/game_radar.bmp'
-    local output=io.open(path..'.pending','wb')
-    if not output then return nil,'Cannot write game radar image' end
-    local ok=output:write(header)~=nil
-    for y=0,width-1 do
-        local parts={}
-        local tileRow=math.floor(y/TILE)
-        for x=0,11 do parts[x+1]=tiles[tileRow*12+x][y%TILE+1] end
-        ok=output:write(table.concat(parts))~=nil and ok
-    end
-    local closed=output:close()
-    if not ok or not closed then os.remove(path..'.pending') return nil,'Cannot save radar image' end
-    -- Windows rename cannot replace an existing cache.
-    os.remove(path)
-    local renamed,err=os.rename(path..'.pending',path)
-    if not renamed then return nil,tostring(err) end
-    M.description=custom>0 and ('ModLoader radar TXD ('..custom..'/144)') or 'game IMG radar TXD'
-    return path,M.description
-end
-function M.prepareVC()
-    local base=getWorkingDirectory():gsub('\\','/'):gsub('/moonloader/?$','')
-    local path=base..'/models/txd/vicecity.txd'
-    local txd=read(path)
-    if not txd then return nil,'Cannot read models/txd/vicecity.txd' end
-    local raster,err=nativePixels(txd,'full_map')
-    if not raster then return nil,err end
-    local outputPath=cacheFolder()..'/game_vicecity.bmp'
-    local output=io.open(outputPath..'.pending','wb')
-    if not output then return nil,'Cannot write Vice City map' end
-    local header,stride=bitmapHeader(raster.width,raster.height)
-    local pad=string.rep(string.char(0),stride-raster.width*3)
-    local ok=output:write(header)~=nil
-    for y=0,raster.height-1 do
-        local pixels={}
-        for x=0,raster.width-1 do
-            local pos=raster.offset+(y*raster.width+x)*4
-            pixels[x+1]=raster.data:sub(pos,pos+2)
-        end
-        ok=output:write(table.concat(pixels),pad)~=nil and ok
-    end
-    local closed=output:close()
-    if not ok or not closed then os.remove(outputPath..'.pending') return nil,'Cannot save Vice City map' end
-    os.remove(outputPath)
-    local renamed,errorText=os.rename(outputPath..'.pending',outputPath)
-    if not renamed then return nil,tostring(errorText) end
-    return outputPath,'models/txd/vicecity.txd: full_map'
-end
-return M
-
-end
-package.preload["lib.afh_fast_map"] = function(...)
--- Adapted from Mapa pe M v1.4 by Tibi (moduri.ro).
--- Map texture extracted from this Arizona client; VC world square: -MAP_HALF..MAP_HALF.
---[[
-    Mapa pe M v1.4
-    Author: Tibi - moduri.ro
-    
-    Fast map overlay with optional GPS line.
-    Hold M (or configured key) to enlarge map.
-    
-    Commands:
-      /gpsm - Toggle GPS
-      /gpsmap - Settings
-    Keys:
-      M - Hold to enlarge map
-]]
-
-local R = {events = {}}
-local host = {}
-local imgui = require 'lib.afh_ui_compat'
-local AFH_UI = require 'lib.afh_ui_core'
-local ffi = require 'ffi'
-local bit = require 'bit'
-local sampev = R.events
-local encoding = require 'encoding'
-local labelCache = {}
-local function mapUtf8(literal)
-    local label = labelCache[literal]
-    if not label then
-        label = encoding.UTF8:encode(literal, 'CP1251')
-        labelCache[literal] = label
-    end
-    return label
-end
-local map_img, sa_img
-local function selectedTexture(world)
-    if world == 0 then return map_img end
-    return sa_img
-end
-
-local gameMap = require 'lib.afh_game_map'
-local saPath, vcPath, saSource, vcSource
-
-local texturesAttempted = false
-local rotateVector, returnAngle, ImRotate, calcAddImVec2, ImageRotated
-local function mapChat(text, color)
-    sampAddChatMessage(encoding.UTF8:decode(text, 'CP1251'), color)
-end
-local function combo(label, value, options, count)
-    local changed = false
-    if AFH_UI.Components.BeginCombo(label, options[value[0] + 1] or options[1]) then
-        for index = 1, count do
-            if AFH_UI.Components.Selectable(options[index], value[0] == index - 1) then
-                value[0] = index - 1
-                changed = true
-            end
-        end
-        imgui.EndCombo()
-    end
-    return changed
-end
-local inicfg = {}
-function inicfg.load(defaults, name)
-    local file = io.open(getWorkingDirectory() .. '/config/' .. name .. '.ini', 'r')
-    if not file then return defaults end
-    local section
-    for line in file:lines() do
-        local name = line:match('^%s*%[([^%]]+)%]%s*$')
-        if name then section = defaults[name]
-        else
-            local key, value = line:match('^%s*([%w_]+)%s*=%s*(.-)%s*$')
-            if section and key then
-                if value == 'true' then value = true
-                elseif value == 'false' then value = false
-                else value = tonumber(value) or value end
-                section[key] = value
-            end
-        end
-    end
-    file:close()
-    return defaults
-end
-function inicfg.save(config, name)
-    local dir = getWorkingDirectory() .. '/config'
-    if not doesDirectoryExist(dir) then createDirectory(dir) end
-    return require('lib.afh_config_io').saveIni(dir .. '/' .. name .. '.ini', config)
-end
-
--- Resource folder
-
-
--- Config
-local CONFIG_FILE = "gps_map_vicecity"
-local DEFAULT_CONFIG = {
-    settings = {
-        enabled = true,
-        lineColorIndex = 2,  -- 0=Red, 1=Blue, 2=Green (default)
-        arrowColorIndex = 4,  -- 0=Red, 1=Blue, 2=Green, 3=Yellow, 4=Purple-Pink (default), 5=Orange, 6=Cyan, 7=White
-        mapKeyIndex = 0,
-        hideMessages = false,
-        familyCoordsWaypoint = false,
-        cordSendRadio = false,
-        cordMiddleMouse = false,
-        centerEnlargedMap = true,
-        enlargedMapSize = 0,  -- 0=60%, 1=70%, 2=80%, 3=90%
-        mapOpacity = 100,  -- 0-100%
-        mapWorld = 1, -- 0=Vice City, 1=San Andreas
-        showTheftPoints = true,
-        showClassicTags = true,
-        showSavedStashes = true,
-        showPawnshops = true,
-        showGangZones = false,  -- Show gang zones/turfs on map
-        showFlashingZones = true
-    }
-}
-
-local config = inicfg.load(DEFAULT_CONFIG, CONFIG_FILE)
-if not config then
-    config = DEFAULT_CONFIG
-end
-
-local MAP_HALF, MAP_SIZE
-local function updateMapWorld()
-    MAP_HALF = config.settings.mapWorld == 0 and 2000 or 3000
-    MAP_SIZE = MAP_HALF * 2
-end
-updateMapWorld()
-
-local THEFT_POINTS = {
-    {-2648.022, 86.888, 4.074},
-    {1492.616, 2290.783, 10.820},
-    {2081.406, 2787.994, 10.820},
-    {2400.112, 1675.821, 10.820},
-    {2197.590, 1504.381, 11.055},
-    {-146.639, 2712.305, 61.956},
-    {-1528.463, 2525.067, 55.783},
-    {-2113.905, -2466.238, 30.625},
-    {-2321.854, -45.225, 35.137},
-    {2336.320, 6.298, 26.295},
-    {1297.236, 219.675, 19.374},
-    {-70.038, -1105.118, 1.078},
-    {-303.100, 1751.973, 42.533},
-    {2383.576, -1928.155, 13.517},
-    {2226.511, -1351.110, 23.825},
-    {2420.592, -1225.596, 24.898},
-}
-
--- Classic GTA SA tags filtered to the user-defined ghetto polygon (XY). Source: interactive-game-maps/grand_theft_auto_san_andreas, marker/tags.js
--- Manually supplied stash locations, independent of server object streaming.
-local SAVED_STASH_POINTS = {
-    {2322.382, -1454.083, 20.961},
-}
-
-local CLASSIC_TAG_POINTS = {
-    {2046.41, -1635.84, 13.59},
-    {2066.43, -1652.48, 14.28},
-    {2102.2, -1648.76, 13.59},
-    {2162.78, -1786.07, 14.19},
-    {2034.4, -1801.67, 14.55},
-    {1910.16, -1779.66, 18.75},
-    {1837.2, -1814.19, 4.34},
-    {1837.66, -1640.38, 13.76},
-    {1959.4, -1577.76, 13.76},
-    {2074.18, -1579.15, 14.03},
-    {2182.23, -1467.9, 25.55},
-    {2132.23, -1258.09, 24.05},
-    {2233.95, -1367.62, 24.53},
-    {2224.77, -1193.06, 25.84},
-    {2119.2, -1196.62, 24.63},
-    {1974.09, -1351.16, 24.56},
-    {2093.76, -1413.45, 24.12},
-    {1969.59, -1289.7, 24.56},
-    {1966.95, -1174.73, 20.04},
-    {1911.87, -1064.4, 25.19},
-    {2281.46, -1118.96, 27.01},
-    {2239.78, -999.75, 59.76},
-    {2122.69, -1060.9, 25.39},
-    {2062.72, -996.46, 48.27},
-    {2076.73, -1071.13, 27.61},
-    {2399.41, -1552.03, 28.75},
-    {2353.54, -1508.21, 24.75},
-    {2394.1, -1468.37, 24.78},
-    {2841.37, -1312.96, 18.82},
-    {2820.34, -1190.98, 25.67},
-    {2766.09, -1197.14, 69.07},
-    {2756.01, -1388.13, 39.46},
-    {2821.23, -1465.09, 16.54},
-    {2767.78, -1621.19, 11.23},
-    {2767.76, -1819.95, 12.23},
-    {2667.89, -1469.13, 31.68},
-    {2612.93, -1390.77, 35.43},
-    {2536.22, -1352.77, 31.09},
-    {2580.95, -1274.09, 46.59},
-    {2603.16, -1197.81, 60.99},
-    {2542.95, -1363.24, 31.77},
-    {2462.27, -1541.41, 25.42},
-    {2522.46, -1478.74, 24.16},
-    {2346.52, -1350.78, 24.28},
-    {2322.45, -1254.41, 22.92},
-    {2273.02, -1687.43, 14.97},
-    {2422.91, -1682.3, 13.99},
-    {2576.82, -1143.27, 48.2},
-    {2621.51, -1092.2, 69.8},
-    {2797.92, -1097.7, 31.06},
-    {1724.73, -1741.5, 14.1},
-    {1767.21, -1617.54, 15.04},
-    {1799.13, -1708.77, 14.1},
-    {1732.73, -963.08, 41.44},
-    {1746.75, -1359.77, 16.21},
-    {1687.23, -1239.13, 15.81},
-    {1783.97, -2156.54, 14.31},
-    {1850.01, -1876.84, 14.36},
-    {1889.24, -1982.51, 15.76},
-    {1950.62, -2034.4, 14.09},
-    {1936.88, -2134.91, 14.22},
-    {1808.34, -2092.27, 14.22},
-    {2065.44, -1897.23, 13.61},
-    {2763, -2012.11, 14.13},
-    {2379.32, -2166.22, 24.95},
-    {2134.33, -2011.2, 10.52},
-    {2392.36, -1914.57, 14.74},
-    {2430.33, -1997.91, 14.74},
-    {2587.32, -2063.52, 4.61},
-    {2704.2, -1966.69, 13.76},
-    {2489.24, -1959.07, 13.76},
-    {2173.59, -2165.19, 15.3},
-    {2704.23, -2144.3, 11.82},
-    {2794.53, -1906.81, 14.67},
-    {2812.94, -1942.07, 11.06},
-    {2874.5, -1909.38, 8.39},
-}
-
-local function saveConfig()
-    inicfg.save(config, CONFIG_FILE)
-end
-
-local VC_THEFT_POINTS = {}
-local savedTheftPath = getWorkingDirectory() .. '\\config\\gps_map_theft_points.txt'
-local theftStorageReady = false
-
-local function validCoordinate(n)
-    return type(n) == 'number' and n == n and math.abs(n) < 100000
-end
-
-local function theftList(world)
-    return world == 0 and VC_THEFT_POINTS or THEFT_POINTS
-end
-
-local function existingTheft(list, x, y, z)
-    for _, p in ipairs(list) do
-        if (p[1]-x)^2 + (p[2]-y)^2 + (p[3]-z)^2 < 1 then return true end
-    end
-    return false
-end
-
-local function loadSavedThefts()
-    local file = io.open(savedTheftPath, 'rb')
-    if not file then
-        theftStorageReady = not doesFileExist(savedTheftPath)
-        if not theftStorageReady then mapChat(mapUtf8('[Координаты] Не удалось прочитать сохранённые угонки.'), 0xFFFF7777) end
-        return
-    end
-    local raw = file:read('*a'); file:close()
-    local pending = {}
-    if not raw or (#raw > 0 and raw:sub(-1) ~= '\n') then
-        mapChat(mapUtf8('[Координаты] Файл угонок повреждён. Новые записи отключены, файл сохранён.'), 0xFFFF7777)
-        return
-    end
-    for line in raw:gmatch('[^\r\n]+') do
-        local world, x, y, z = line:match('^([01]),([%d%.%-]+),([%d%.%-]+),([%d%.%-]+)$')
-        world, x, y, z = tonumber(world), tonumber(x), tonumber(y), tonumber(z)
-        if world == nil or not validCoordinate(x) or not validCoordinate(y) or not validCoordinate(z) then
-            mapChat(mapUtf8('[Координаты] Файл угонок повреждён. Новые записи отключены, файл сохранён.'), 0xFFFF7777)
-            return
-        end
-        pending[#pending+1] = {world, x, y, z}
-    end
-    for _, p in ipairs(pending) do
-        local list = theftList(p[1])
-        if not existingTheft(list, p[2], p[3], p[4]) then list[#list+1] = {p[2], p[3], p[4]} end
-    end
-    theftStorageReady = true
-end
-
--- Append-only edits also preserve deletion of bundled points across reloads.
-local extraPoints = {[0] = {[2]={}, [3]={}, [4]={}}, [1] = {[2]=CLASSIC_TAG_POINTS, [3]=SAVED_STASH_POINTS, [4]={}}}
-local pointEditsPath = getWorkingDirectory() .. '\\config\\gps_map_point_edits.txt'
-local pointEditsReady = false
-local function pointList(world, kind)
-    return kind == 1 and theftList(world) or extraPoints[world][kind]
-end
-local function loadPointEdits()
-    local file = io.open(pointEditsPath, 'rb')
-    if not file then pointEditsReady = not doesFileExist(pointEditsPath); return end
-    local raw = file:read('*a'); file:close()
-    if not raw or (#raw > 0 and raw:sub(-1) ~= '\n') then return end
-    local pending = {}
-    for line in raw:gmatch('[^\r\n]+') do
-        local op,w,k,x,y,z = line:match('^([AD]),([01]),([1234]),([^,]+),([^,]+),([^,]+)$')
-        w,k,x,y,z = tonumber(w),tonumber(k),tonumber(x),tonumber(y),tonumber(z)
-        if not op or not validCoordinate(x) or not validCoordinate(y) or not validCoordinate(z) then return end
-        pending[#pending+1]={op,w,k,x,y,z}
-    end
-    for _, e in ipairs(pending) do
-        local list = pointList(e[2],e[3])
-        if e[1] == 'A' then
-            if not existingTheft(list,e[4],e[5],e[6]) then list[#list+1]={e[4],e[5],e[6]} end
-        else
-            for i=#list,1,-1 do
-                local p=list[i]
-                if p[1]==e[4] and p[2]==e[5] and p[3]==e[6] then table.remove(list,i); break end
-            end
-        end
-    end
-    pointEditsReady = true
-end
-local function appendPointEdit(op,w,k,x,y,z)
-    local file = io.open(pointEditsPath,'ab')
-    if not file then return false end
-    local written=file:write(string.format('%s,%d,%d,%.17g,%.17g,%.17g\n',op,w,k,x,y,z))
-    local closed=file:close()
-    if not written or not closed then pointEditsReady=false; return false end
-    return true
-end
-
-local function parseFamilyCoordinates(text)
-    local clean = text:gsub('{%x%x%x%x%x%x%x%x}', ''):gsub('{%x%x%x%x%x%x}', '')
-    local body = clean:match('^%s*%[F%]%s+.-%[%s*%d+%s*%]%s*:%s*%(%(%s*(.-)%s*%)%)%s*$')
-    if not body then return end
-    local number = '([%+%-]?%d*%.?%d+)'
-    local x, y, z = body:match('^' .. number .. '[%s,]+' .. number .. '[%s,]+' .. number .. '$')
-    x, y, z = tonumber(x), tonumber(y), tonumber(z)
-    if validCoordinate(x) and validCoordinate(y) and validCoordinate(z) then return x, y, z end
-end
-
-function sampev.onServerMessage(color, text)
-    if not config.settings.familyCoordsWaypoint then return end
-    local x, y, z = parseFamilyCoordinates(text)
-    if not x then return end
-    local ok, placed = pcall(placeWaypoint, x, y, z)
-    if not ok or not placed then
-        mapChat(mapUtf8('[Карта] Не удалось поставить метку по координатам семьи.'), 0xFFFF7777)
-    elseif not config.settings.hideMessages then
-        mapChat(string.format(mapUtf8('[Карта] Метка семьи: %.0f %.0f %.0f'), x, y, z), 0xFFFF77BB)
-    end
-end
-
-local function cordCommand(args)
-    args = (args or ''):match('^%s*(.-)%s*$')
-    local kind, deleting = args:match('^([1234])%s+(del)$')
-    kind = tonumber(kind or args)
-    if args ~= '' and (not kind or kind < 1 or kind > 4 or (not deleting and args ~= tostring(kind))) then
-        mapChat(mapUtf8('[Координаты] Справка: /gpsmap help'), 0xFFFF77BB)
-        return
-    end
-    if not doesCharExist(PLAYER_PED) then
-        mapChat(mapUtf8('[Координаты] Персонаж ещё не появился в игре.'), 0xFFFF77BB)
-        return
-    end
-    local x, y, z = getCharCoordinates(PLAYER_PED)
-    if not validCoordinate(x) or not validCoordinate(y) or not validCoordinate(z) then return end
-    if args == '' then
-        mapChat(string.format(mapUtf8('[Координаты] X: %.0f, Y: %.0f, Z: %.0f'), x, y, z), 0xFFFF77BB)
-        local ok = pcall(setClipboardText, string.format('%.0f, %.0f, %.0f', x, y, z))
-        if ok then mapChat(mapUtf8('[Координаты] Скопировано в буфер обмена.'), 0xFFFF77BB) end
-        if config.settings.cordSendRadio then
-            sampSendChat(string.format('/r (( %.0f %.0f %.0f ))', x, y, z))
-        end
-        return
-    end
-    if getActiveInterior() ~= 0 then
-        mapChat(mapUtf8('[Координаты] Работайте с метками снаружи, вне интерьера.'), 0xFFFF77BB)
-        return
-    end
-    if not theftStorageReady or not pointEditsReady then
-        mapChat(mapUtf8('[Координаты] Файл меток недоступен или повреждён. Изменение отменено.'), 0xFFFF7777)
-        return
-    end
-    local world = config.settings.mapWorld == 0 and 0 or 1
-    local list = pointList(world, kind)
-    local index, distance
-    if deleting then
-        for i, p in ipairs(list) do
-            local d = (p[1]-x)^2 + (p[2]-y)^2 + (p[3]-z)^2
-            if not distance or d < distance then index, distance = i, d end
-        end
-        if not index then mapChat(mapUtf8('[Координаты] В этом слое нет меток.'), 0xFFFF77BB); return end
-        x, y, z = unpack(list[index])
-    elseif existingTheft(list, x, y, z) then
-        mapChat(mapUtf8('[Координаты] Такая метка уже сохранена.'), 0xFFFF77BB)
-        return
-    end
-    if not appendPointEdit(deleting and 'D' or 'A', world, kind, x, y, z) then
-        mapChat(mapUtf8('[Координаты] Ошибка записи. Метки не изменены.'), 0xFFFF7777)
-        return
-    end
-    if deleting then table.remove(list, index) else list[#list+1] = {x,y,z} end
-    if not deleting then
-        config.settings.enabled = true
-        config.settings[({'showTheftPoints','showClassicTags','showSavedStashes','showPawnshops'})[kind]] = true
-        saveConfig()
-    end
-    mapChat(string.format(mapUtf8('[Координаты] %s: %s (%.0f %.0f %.0f).'),
-        ({mapUtf8('Угонка'),mapUtf8('Граффити'),mapUtf8('Закладка'),mapUtf8('Авто ломбард')})[kind], deleting and mapUtf8('удалена ближайшая метка') or mapUtf8('метка сохранена'), x,y,z), 0xFFFF77BB)
-end
-
-
--- GTA V Style Theme Colors (matching AutoReconnect)
-local GTAV_YELLOW = imgui.ImVec4(0.96, 0.76, 0.07, 1.0)
-local GTAV_YELLOW_DARK = imgui.ImVec4(0.85, 0.65, 0.05, 1.0)
-local GTAV_BG_DARK = imgui.ImVec4(0.08, 0.08, 0.10, 0.97)
-local GTAV_BG_PANEL = imgui.ImVec4(0.12, 0.12, 0.14, 0.95)
-local GTAV_BG_ITEM = imgui.ImVec4(0.16, 0.16, 0.18, 1.0)
-local GTAV_BG_HOVER = imgui.ImVec4(0.22, 0.22, 0.24, 1.0)
-local GTAV_TEXT = imgui.ImVec4(0.95, 0.95, 0.95, 1.0)
-local GTAV_TEXT_DIM = imgui.ImVec4(0.60, 0.60, 0.62, 1.0)
-local GTAV_BORDER = imgui.ImVec4(0.25, 0.25, 0.28, 0.60)
-local GTAV_ORANGE = imgui.ImVec4(1.0, 0.5, 0.0, 1.0)
-local GTAV_GREEN = imgui.ImVec4(0.30, 0.85, 0.40, 1.0)
-
-local MAP_KEYS = {
-    { name = "M", code = 0x4D },
-    { name = "E", code = 0x45 },
-    { name = "Z", code = 0x5A },
-    { name = "X", code = 0x58 },
-    { name = "C", code = 0x43 },
-    { name = "V", code = 0x56 },
-    { name = "B", code = 0x42 },
-    { name = "N", code = 0x4E },
-    { name = "Tab", code = 0x09 },
-    { name = "CapsLock", code = 0x14 }
-}
-
-local vkeys = require 'vkeys'
-local capture, pressed = nil, {}
-config.settings.mapKey = tonumber(config.settings.mapKey) or
-    (MAP_KEYS[(tonumber(config.settings.mapKeyIndex) or 0) + 1] or MAP_KEYS[1]).code
-config.settings.coordKey = tonumber(config.settings.coordKey) or 0x04
-
-local function keyName(code)
-    for name, value in pairs(vkeys) do
-        if value == code and type(name) == 'string' and name:sub(1,3) == 'VK_' then return name:sub(4) end
-    end
-    return tostring(code)
-end
-
-local function captureKey(field)
-    if AFH_UI.Components.Button(capture == field and mapUtf8('Нажмите клавишу (Esc - отмена)') or keyName(config.settings[field])) then
-        capture = field
-        for key = 1, 255 do pressed[key] = isKeyDown(key) end
-    end
-end
-
-local function updateCapture()
-    if not capture then return false end
-    local capturing = capture ~= nil
-    for key = 1, 255 do
-        local down = isKeyDown(key)
-        if capture and down and not pressed[key] then
-            if key ~= 0x1B then config.settings[capture] = key saveConfig() end
-            capture = nil
-        end
-        pressed[key] = down
-    end
-    return capturing
-end
-
--- State
-local window_state = imgui.new.bool(false)
-local enlargedMode = false
-local checkpoint = { active = false, x = 0, y = 0, z = 0 }
-local raceCheckpoint = { active = false, x = 0, y = 0, z = 0 }
-local displayPath = {}  -- Path currently being displayed
-local map = nil
-local RadarX, RadarY, RadarSize
-local lastCalcTime = 0
-local calculating = false
-local gangZones = {}  -- Store gang zones: gangZones[id] = {minX, minY, maxX, maxY, color, flashing, flashColor}
-local mapIcons = {}  -- Store map icons: mapIcons[id] = {x, y, z, type, color, style}
-
-local function clearRoute()
-    local ok, removed = pcall(removeWaypoint)
-    checkpoint.active, raceCheckpoint.active = false, false
-    displayPath = {}
-    mapChat(mapUtf8('[Карта] Маршрут сброшен. Новый серверный чекпоинт может создать его снова.'), 0xFFFF77BB)
-    if not ok then mapChat(mapUtf8('[Карта] Не удалось удалить GPS-метку.'),0xFFFF7777) end
-end
-local MAP_HELP_SECTIONS = {
-    {title=mapUtf8('КАРТА И МАРШРУТ'), rows={
-        {'/gpsmap', mapUtf8('Открыть настройки карты')},
-        {'/gpsmap help', mapUtf8('Открыть эту справку')},
-        {mapUtf8('/gpsmap sa · /gpsmap vc'), mapUtf8('Выбрать Сан-Андреас или Вайс-Сити')},
-        {'/gpsm', mapUtf8('Включить или выключить карту')},
-        {'/gpsmap clear', mapUtf8('Убрать GPS-метку и текущий маршрут')}
-    }, note=mapUtf8('Карта открывается удержанием выбранной клавиши. Новый серверный чекпоинт может снова создать маршрут.')},
-    {title=mapUtf8('СВОИ КООРДИНАТЫ'), rows={
-        {'/cord', mapUtf8('Показать координаты и скопировать их')},
-        {mapUtf8('Своя клавиша'), mapUtf8('Отправить координаты в /r')}
-    }, note=mapUtf8('Отправка по /cord и своей клавише включается отдельно в настройках. Формат: /r (( X Y Z )).')},
-    {title=mapUtf8('СОХРАНИТЬ МЕТКУ'), rows={
-        {'/cord 1', mapUtf8('Угонка')},
-        {'/cord 2', mapUtf8('Граффити')},
-        {'/cord 3', mapUtf8('Закладка')},
-        {'/cord 4', mapUtf8('Авто ломбард')}
-    }, note=mapUtf8('Метки сохраняются на выбранной карте SA или VC. Добавление и удаление доступны вне интерьера.')},
-    {title=mapUtf8('УДАЛИТЬ БЛИЖАЙШУЮ'), rows={
-        {'/cord 1 del', mapUtf8('Удалить ближайшую угонку')},
-        {'/cord 2 del', mapUtf8('Удалить ближайшее граффити')},
-        {'/cord 3 del', mapUtf8('Удалить ближайшую закладку')},
-        {'/cord 4 del', mapUtf8('Удалить ближайший авто ломбард')}
-    }, note=mapUtf8('Поиск по расстоянию XYZ, без ограничения дальности. Удаление сохраняется после перезапуска.')},
-    {title=mapUtf8('КООРДИНАТЫ СЕМЬИ'), rows={
-        {mapUtf8('Автометка из [F]'), mapUtf8('Ставит GPS-метку по сообщению семьи')}
-    }, note=mapUtf8('Включается в настройках. Пример: [F] Звание Nick_Name[123]: (( 2792 -1610 10 ))')}
-}
-local middleWasDown = false
-local lastMiddleSend = -math.huge
-local function handleMiddleMouse(blocked)
-    local down = isKeyDown(config.settings.coordKey)
-    if down and not middleWasDown and not blocked and config.settings.cordMiddleMouse
-        and doesCharExist(PLAYER_PED) and os.clock()-lastMiddleSend >= 1 then
-        local x,y,z=getCharCoordinates(PLAYER_PED)
-        if validCoordinate(x) and validCoordinate(y) and validCoordinate(z) then
-            sampSendChat(string.format('/r (( %.0f %.0f %.0f ))',x,y,z))
-            lastMiddleSend=os.clock()
-        end
-    end
-    middleWasDown=down
-end
-
-function R.init(context)
-    host = context
-    saPath, saSource = gameMap.prepare()
-    vcPath, vcSource = gameMap.prepareVC()
-    if not saPath then
-        mapChat(mapUtf8('[Карта] Не удалось получить карту SA из игры: ') .. tostring(saSource), 0xFFFF7777)
-    end
-    if not vcPath then
-        mapChat(mapUtf8('[Карта] Не удалось получить карту VC из игры: ') .. tostring(vcSource), 0xFFFF7777)
-    end
-    loadSavedThefts()
-    loadPointEdits()
-    sampRegisterChatCommand('cord', cordCommand)
-    
-    local screenW, screenH = getScreenResolution()
-    RadarSize = math.min(screenW, screenH) * 0.09
-
-    sampRegisterChatCommand("gpsm", function()
-        config.settings.enabled = not config.settings.enabled
-        saveConfig()
-        if not config.settings.hideMessages then
-            mapChat(config.settings.enabled and mapUtf8("{FF77BB}[Карта] {FFFFFF}Включена.") or mapUtf8("{FF77BB}[Карта] {FFFFFF}Выключена."), -1)
-        end
-        if not config.settings.enabled then 
-            window_state[0] = false
-            displayPath = {}
-        end
-    end)
-    sampRegisterChatCommand("gpsmap", function(args)
-        args = (args or ""):lower():match("^%s*(.-)%s*$")
-        if args == "help" then
-            R.help = true
-            host.openTab()
-        elseif args == "clear" then
-            clearRoute()
-        elseif args == "sa" or args == "vc" then
-            config.settings.mapWorld = args == "vc" and 0 or 1
-            updateMapWorld()
-            displayPath = {}
-            saveConfig()
-            mapChat(mapUtf8("{FF77BB}[Карта] ") .. (args == "sa" and mapUtf8("Сан-Андреас") or mapUtf8("Вайс-Сити")) .. mapUtf8(". Удерживайте выбранную клавишу."), -1)
-        else
-            R.help = false
-            host.openTab()
-        end
-    end)
-    
-    if not config.settings.hideMessages then
-        mapChat(mapUtf8("{FF77BB}[Карта] {FFFFFF}Загружена! Удерживайте выбранную клавишу. /gpsmap - настройки, /gpsm - включить или выключить."), -1)
-    end
-    
-end
-function R.tick()
-    if updateCapture() then window_state[0] = false middleWasDown = isKeyDown(config.settings.coordKey) return end
-    if not host.spawned() then window_state[0] = false return end
-    local blocked = sampIsChatInputActive() or sampIsDialogActive() or isGamePaused() or sampIsCursorActive()
-    handleMiddleMouse(blocked)
-    enlargedMode = not blocked and isKeyDown(config.settings.mapKey)
-    window_state[0] = enlargedMode and config.settings.enabled
-    if not window_state[0] then return end
-
-    local x, y
-    if checkpoint.active then
-        x, y = checkpoint.x, checkpoint.y
-    elseif raceCheckpoint.active then
-        x, y = raceCheckpoint.x, raceCheckpoint.y
-    else
-        local found, bx, by = getTargetBlipCoordinates()
-        if found then x, y = bx, by end
-    end
-    if x then
-        local point = displayPath[1] or {}
-        point[1] = math.ceil((MAP_HALF + x) / (MAP_SIZE / 500))
-        point[2] = math.ceil((MAP_HALF - y) / (MAP_SIZE / 500))
-        displayPath[1] = point
-    else
-        displayPath[1] = nil
-    end
-end
-
-rotateVector = function(vec, ang)
-    return {vec[1]*math.cos(ang) - vec[2]*math.sin(ang), vec[1]*math.sin(ang) + vec[2]*math.cos(ang)}
-end
-
-returnAngle = function()
-    local cx, cy = getActiveCameraCoordinates()
-    local tx, ty = getActiveCameraPointAt()
-    return getHeadingFromVector2d(tx - cx, ty - cy)
-end
-
-ImRotate = function(v, cos_a, sin_a) return imgui.ImVec2(v.x*cos_a - v.y*sin_a, v.x*sin_a + v.y*cos_a) end
-calcAddImVec2 = function(l, r) return imgui.ImVec2(l.x + r.x, l.y + r.y) end
-
-ImageRotated = function(tex_id, center, size, angle, alpha, bounds)
-    alpha = alpha or 1.0
-    local cos_a, sin_a = math.cos(angle), math.sin(angle)
-    local pos = {
-        calcAddImVec2(center, ImRotate(imgui.ImVec2(-size.x*0.5, -size.y*0.5), cos_a, sin_a)),
-        calcAddImVec2(center, ImRotate(imgui.ImVec2(size.x*0.5, -size.y*0.5), cos_a, sin_a)),
-        calcAddImVec2(center, ImRotate(imgui.ImVec2(size.x*0.5, size.y*0.5), cos_a, sin_a)),
-        calcAddImVec2(center, ImRotate(imgui.ImVec2(-size.x*0.5, size.y*0.5), cos_a, sin_a))
-    }
-    local uvs = {imgui.ImVec2(0,0), imgui.ImVec2(1,0), imgui.ImVec2(1,1), imgui.ImVec2(0,1)}
-    local color = imgui.GetColorU32Vec4(imgui.ImVec4(1, 1, 1, alpha))
-    local dl = imgui.GetWindowDrawList()
-    local function draw()
-        dl:AddImageQuad(tex_id, pos[1], pos[2], pos[3], pos[4], uvs[1], uvs[2], uvs[3], uvs[4], color)
-    end
-    local left, top, right, bottom = bounds[1], bounds[2], bounds[3], bounds[4]
-    -- Pixel-aligned scissor rows keep the rotated UVs and clip the map corners.
-    local radius = math.min(AFH_UI.Theme.window_radius, (right-left)*0.5, (bottom-top)*0.5)
-    local rows = math.ceil(radius)
-    local function strip(y0, y1, inset)
-        dl:PushClipRect(imgui.ImVec2(left + inset, y0), imgui.ImVec2(right - inset, y1), true)
-        draw()
-        dl:PopClipRect()
-    end
-    for row = 0, rows - 1 do
-        local d = math.max(0, radius - row - 0.5)
-        local inset = math.floor(radius - math.sqrt(radius*radius - d*d) + 0.5)
-        strip(top + row, top + row + 1, inset)
-        strip(bottom - row - 1, bottom - row, inset)
-    end
-    strip(top + rows, bottom - rows, 0)
-end
-
-function sampev.onSetCheckpoint(position)
-    checkpoint = {active = true, x = position.x, y = position.y, z = position.z}
-    -- Don't print spam
-end
-
-function sampev.onDisableCheckpoint()
-    checkpoint.active = false
-    -- DON'T clear path here - /find disables and re-enables rapidly
-end
-
-function sampev.onSetRaceCheckpoint(cpType, position)
-    raceCheckpoint = {active = true, x = position.x, y = position.y, z = position.z}
-end
-
-function sampev.onDisableRaceCheckpoint()
-    raceCheckpoint.active = false
-    -- DON'T clear path here either
-end
-
-function sampev.onSetMapIcon(iconId, position, type, color, style)
-    mapIcons[iconId] = {
-        x = position.x,
-        y = position.y,
-        z = position.z,
-        type = type,
-        color = color,
-        style = style
-    }
-end
-
-function sampev.onRemoveMapIcon(iconId)
-    mapIcons[iconId] = nil
-end
-
--- Helper function to convert ABGR color to RGBA values (SA-MP uses ABGR)
-local function abgrToRgba(abgrColor)
-    local a = bit.band(bit.rshift(abgrColor, 24), 0xFF) / 255
-    local b = bit.band(bit.rshift(abgrColor, 16), 0xFF) / 255  -- Blue is in the "R" position
-    local g = bit.band(bit.rshift(abgrColor, 8), 0xFF) / 255
-    local r = bit.band(abgrColor, 0xFF) / 255  -- Red is in the "B" position
-    -- Boost for visibility
-    r = math.min(1, r * 1.3)
-    g = math.min(1, g * 1.3)
-    b = math.min(1, b * 1.3)
-    return r, g, b, a
-end
-
--- Gang Zone Events
-function sampev.onCreateGangZone(zoneId, squareStart, squareEnd, color)
-    local r, g, b, a = abgrToRgba(color)
-    gangZones[zoneId] = {
-        minX = squareStart.x, minY = squareStart.y,
-        maxX = squareEnd.x, maxY = squareEnd.y,
-        -- Pre-calculated colors
-        r = r, g = g, b = b, a = a,
-        fillAlpha = math.max(a * 0.9, 0.6),  -- More visible fill
-        -- Other
-        flashing = false,
-        flashR = 0, flashG = 0, flashB = 0, flashA = 0
-    }
-end
-
-function sampev.onGangZoneDestroy(zoneId)
-    gangZones[zoneId] = nil
-end
-
-function sampev.onGangZoneFlash(zoneId, color)
-    if gangZones[zoneId] then
-        gangZones[zoneId].flashing = true
-        local r, g, b, a = abgrToRgba(color)
-        gangZones[zoneId].flashR = r
-        gangZones[zoneId].flashG = g
-        gangZones[zoneId].flashB = b
-        gangZones[zoneId].flashA = a
-    end
-end
-
-function sampev.onGangZoneStopFlash(zoneId)
-    if gangZones[zoneId] then
-        gangZones[zoneId].flashing = false
-    end
-end
-
-local function drawGangZones(draw_list, sizeMap, offsetX, offsetY, winPosX, winPosY, winSize, centerX, centerY, angle)
-    draw_list:PushClipRect(imgui.ImVec2(winPosX, winPosY), imgui.ImVec2(winPosX + winSize, winPosY + winSize), true)
-    for _, zone in pairs(gangZones) do
-        local visible = zone.flashing and config.settings.showFlashingZones ~= false or
-            (not zone.flashing and config.settings.showGangZones == true)
-        if visible then
-            local function project(x, y)
-                local point = rotateVector({winPosX + (MAP_HALF + x) * sizeMap / MAP_SIZE - offsetX - centerX,
-                    winPosY + (MAP_HALF - y) * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-                return imgui.ImVec2(point[1] + centerX, point[2] + centerY)
-            end
-            local a, cornerB = project(zone.minX, zone.minY), project(zone.maxX, zone.minY)
-            local c, d = project(zone.maxX, zone.maxY), project(zone.minX, zone.maxY)
-            local flash = zone.flashing and math.floor(os.clock() * 2) % 2 == 0
-            local r, g, b = zone.r, zone.g, zone.b
-            if flash then r, g, b = zone.flashR, zone.flashG, zone.flashB end
-            local alpha = zone.flashing and (flash and 0.48 or 0.16) or 0.18
-            local fill = imgui.GetColorU32Vec4(imgui.ImVec4(r, g, b, alpha))
-            local border = imgui.GetColorU32Vec4(imgui.ImVec4(r, g, b, 0.85))
-            draw_list:AddQuadFilled(a, cornerB, c, d, fill)
-            draw_list:AddQuad(a, cornerB, c, d, border, 1.5)
-        end
-    end
-    draw_list:PopClipRect()
-end
-
-local function drawMap(frame)
-    if not texturesAttempted then
-    texturesAttempted = true
-    -- Load textures
-    map_img = vcPath and imgui.CreateTextureFromFile(vcPath)
-    sa_img = saPath and imgui.CreateTextureFromFile(saPath)
-    
-    if not selectedTexture(config.settings.mapWorld) then
-        mapChat(mapUtf8("{FF8080}[Карта] Не удалось загрузить текстуры карты."), -1)
-        window_state[0] = false return
-    end
-    end
-    if not selectedTexture(config.settings.mapWorld) then return end
-    frame.HideCursor = true
-    frame.LockPlayer = false
-    -- Map Window
-    if not window_state[0] or not config.settings.enabled then return end
-    
-    local X, Y = getScreenResolution()
-    
-    -- Larger size when M held, smaller when just checkpoint
-    local winSize
-    local posX, posY
-    
-    if enlargedMode then
-        -- Enlarged: size based on setting
-        local sizeMultipliers = { 0.6, 0.7, 0.8, 0.9 }
-        local sizeIndex = (config.settings.enlargedMapSize or 0) + 1
-        if sizeIndex < 1 or sizeIndex > 4 then sizeIndex = 1 end
-        winSize = math.min(X, Y) * sizeMultipliers[sizeIndex]
-        
-        if config.settings.centerEnlargedMap then
-            -- Center of screen
-            posX = X / 2
-            posY = Y / 2
-        else
-            -- Bottom-left corner (default)
-            posX = winSize/2 + 20
-            posY = Y - winSize/2 - 20
-        end
-    else
-        -- Normal: larger map on left side
-        winSize = RadarSize * 4  -- Bigger default size
-        posX = winSize/2 + 100
-        posY = Y - winSize/2 - 20
-    end
-    
-    imgui.SetNextWindowSize(imgui.ImVec2(winSize, winSize), imgui.Cond.Always)
-    imgui.SetNextWindowPos(imgui.ImVec2(posX, posY), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-    
-    imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, AFH_UI.Theme.window_radius)
-    imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(0,0))
-    imgui.PushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(0,0))
-    AFH_UI.Components.Begin("##AFH_FAST_MAP", window_state, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar +
-        imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoFocusOnAppearing + 
-        imgui.WindowFlags.NoInputs + imgui.WindowFlags.NoBringToFrontOnFocus)
-    
-    local draw_list = imgui.GetWindowDrawList()
-    
-    -- Zoom level: smaller value = more zoomed out (shows more area)
-    local sizeMap
-    if enlargedMode then
-        sizeMap = winSize  -- Map exactly fits window
-    else
-        sizeMap = X * 0.6   -- Normal zoom
-    end
-    local x, y = getCharCoordinates(PLAYER_PED)
-    local mapX = x < 0 and (MAP_HALF - math.abs(x)) or (MAP_HALF + x)
-    local mapY = y < 0 and (MAP_HALF + math.abs(y)) or (MAP_HALF - y)
-    local offsetX = (mapX / (MAP_SIZE/sizeMap)) - (imgui.GetWindowSize().x/2)
-    local offsetY = (mapY / (MAP_SIZE/sizeMap)) - (imgui.GetWindowSize().y/2)
-    
-    -- In enlarged mode, clamp offset so map never shows empty areas
-    if enlargedMode then
-        local maxOffset = sizeMap - winSize
-        offsetX = math.max(0, math.min(offsetX, maxOffset))
-        offsetY = math.max(0, math.min(offsetY, maxOffset))
-    end
-    local winPosX, winPosY = imgui.GetWindowPos().x, imgui.GetWindowPos().y
-    local winW, winH = imgui.GetWindowSize().x, imgui.GetWindowSize().y
-    local centerX, centerY = winPosX + winW/2, winPosY + winH/2
-    
-    -- Rotation angle: rotate in normal mode, no rotation in enlarged mode
-    local angle
-    if enlargedMode then
-        angle = 0  -- No rotation when M pressed
-    else
-        angle = math.rad(returnAngle())  -- Rotate with camera
-    end
-    
-    -- Draw map (with transparency)
-    local mapAlpha = (config.settings.mapOpacity or 100) / 100
-    local rv = rotateVector({winPosX + sizeMap/2 - offsetX - centerX, winPosY + sizeMap/2 - offsetY - centerY}, angle)
-    
-    -- Select map based on style setting
-    local selectedMap = selectedTexture(config.settings.mapWorld)
-    
-    ImageRotated(selectedMap, imgui.ImVec2(rv[1] + centerX, rv[2] + centerY), imgui.ImVec2(sizeMap, sizeMap),
-                 angle, mapAlpha, {math.floor(winPosX), math.floor(winPosY), math.floor(winPosX + winW), math.floor(winPosY + winH)})
-    drawGangZones(draw_list, sizeMap, offsetX, offsetY, winPosX, winPosY, winSize, centerX, centerY, angle)
-    
-    -- Draw path - connected line with small dots
-    local LINE_COLORS = {
-        imgui.ImVec4(1, 0, 0, 1),       -- Red
-        imgui.ImVec4(0.2, 0.5, 1, 1),   -- Blue
-        imgui.ImVec4(0.2, 0.9, 0.3, 1), -- Green
-        imgui.ImVec4(1, 0.9, 0.1, 1),   -- Yellow
-        imgui.ImVec4(0.7, 0.3, 1, 1),   -- Purple
-        imgui.ImVec4(1, 0.5, 0, 1),     -- Orange
-        imgui.ImVec4(0, 0.9, 1, 1),     -- Cyan
-        imgui.ImVec4(1, 1, 1, 1)        -- White
-    }
-    local gpsColor = imgui.GetColorU32Vec4(LINE_COLORS[config.settings.lineColorIndex + 1] or LINE_COLORS[1])
-    local gpsOutline = imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 0.7))  -- Dark outline for visibility
-    local lineThickness = 3  -- Medium line
-    local outlineThickness = 4.5  -- Thin outline behind the line
-    
-    -- Draw line from player position to first waypoint
-    if #displayPath > 0 then
-        -- Calculate player screen position
-        local playerScreenX, playerScreenY
-        if enlargedMode then
-            playerScreenX = winPosX + (mapX / (MAP_SIZE/sizeMap)) - offsetX
-            playerScreenY = winPosY + (mapY / (MAP_SIZE/sizeMap)) - offsetY
-        else
-            playerScreenX = centerX
-            playerScreenY = centerY
-        end
-        
-        -- Get first waypoint position
-        local firstWP = displayPath[1]
-        local fpv = rotateVector({winPosX + firstWP[1]*(sizeMap/500) - offsetX - centerX, winPosY + firstWP[2]*(sizeMap/500) - offsetY - centerY}, angle)
-        local firstPoint = imgui.ImVec2(fpv[1] + centerX, fpv[2] + centerY)
-        local playerPoint = imgui.ImVec2(playerScreenX, playerScreenY)
-        
-        -- Draw outline and line from player to first waypoint
-        draw_list:AddLine(playerPoint, firstPoint, gpsOutline, outlineThickness)
-        draw_list:AddLine(playerPoint, firstPoint, gpsColor, lineThickness)
-    end
-    
-    -- Draw cursor (player position)
-    local cursorX, cursorY
-    local cursorSize
-    if enlargedMode then
-        -- In enlarged mode, calculate actual player position on map
-        local playerPosX = winPosX + (mapX / (MAP_SIZE/sizeMap)) - offsetX
-        local playerPosY = winPosY + (mapY / (MAP_SIZE/sizeMap)) - offsetY
-        cursorX, cursorY = playerPosX, playerPosY
-        -- Scale cursor size based on map size (bigger map = bigger cursor)
-        local sizeMultipliers = { 14, 16, 18, 20 }  -- For 60%, 70%, 80%, 90%
-        local sizeIndex = (config.settings.enlargedMapSize or 0) + 1
-        if sizeIndex < 1 or sizeIndex > 4 then sizeIndex = 1 end
-        cursorSize = sizeMultipliers[sizeIndex]
-    else
-        -- In normal mode, player is always at center
-        cursorX, cursorY = centerX, centerY
-        cursorSize = 18  -- Size for normal view
-    end
-    local cursorAngle = -math.rad(getCharHeading(PLAYER_PED)) + angle
-    
-    -- Draw arrow with code (more visible than image)
-    local cos_a, sin_a = math.cos(cursorAngle), math.sin(cursorAngle)
-    local function rotatePoint(px, py)
-        return cursorX + px * cos_a - py * sin_a, cursorY + px * sin_a + py * cos_a
-    end
-    
-    -- Arrow triangle points (pointing up by default)
-    local tipX, tipY = rotatePoint(0, -cursorSize)  -- Top point
-    local leftX, leftY = rotatePoint(-cursorSize * 0.6, cursorSize * 0.6)  -- Bottom left
-    local rightX, rightY = rotatePoint(cursorSize * 0.6, cursorSize * 0.6)  -- Bottom right
-    local backX, backY = rotatePoint(0, cursorSize * 0.2)  -- Back indent for arrow shape
-    
-    -- Arrow colors (same order as LINE_COLORS but with purple-pink)
-    local ARROW_COLORS = {
-        imgui.ImVec4(1, 0.2, 0.2, 1),     -- Red
-        imgui.ImVec4(0.3, 0.6, 1, 1),     -- Blue
-        imgui.ImVec4(0.2, 1, 0.3, 1),     -- Green
-        imgui.ImVec4(1, 0.95, 0.2, 1),    -- Yellow
-        imgui.ImVec4(1, 0.3, 0.8, 1),     -- Purple-Pink (default)
-        imgui.ImVec4(1, 0.6, 0.1, 1),     -- Orange
-        imgui.ImVec4(0.2, 1, 1, 1),       -- Cyan
-        imgui.ImVec4(1, 1, 1, 1)          -- White
-    }
-    local arrowColorIdx = (config.settings.arrowColorIndex or 4) + 1
-    local arrowColor = imgui.GetColorU32Vec4(ARROW_COLORS[arrowColorIdx] or ARROW_COLORS[5])
-    local outlineColor = imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 1))  -- Black outline
-    
-    -- Draw outline first (thicker)
-    draw_list:AddTriangleFilled(
-        imgui.ImVec2(tipX, tipY),
-        imgui.ImVec2(leftX, leftY),
-        imgui.ImVec2(backX, backY),
-        outlineColor
-    )
-    draw_list:AddTriangleFilled(
-        imgui.ImVec2(tipX, tipY),
-        imgui.ImVec2(backX, backY),
-        imgui.ImVec2(rightX, rightY),
-        outlineColor
-    )
-    
-    -- Draw arrow slightly smaller on top
-    local scale = 0.85
-    local tipX2, tipY2 = rotatePoint(0, -cursorSize * scale)
-    local leftX2, leftY2 = rotatePoint(-cursorSize * 0.6 * scale, cursorSize * 0.6 * scale)
-    local rightX2, rightY2 = rotatePoint(cursorSize * 0.6 * scale, cursorSize * 0.6 * scale)
-    local backX2, backY2 = rotatePoint(0, cursorSize * 0.2 * scale)
-    
-    draw_list:AddTriangleFilled(
-        imgui.ImVec2(tipX2, tipY2),
-        imgui.ImVec2(leftX2, leftY2),
-        imgui.ImVec2(backX2, backY2),
-        arrowColor
-    )
-    draw_list:AddTriangleFilled(
-        imgui.ImVec2(tipX2, tipY2),
-        imgui.ImVec2(backX2, backY2),
-        imgui.ImVec2(rightX2, rightY2),
-        arrowColor
-    )
-    
-    -- Draw target marker (bigger, different color)
-    if checkpoint.active or raceCheckpoint.active then
-        local tx = checkpoint.active and checkpoint.x or raceCheckpoint.x
-        local ty = checkpoint.active and checkpoint.y or raceCheckpoint.y
-        local tz = checkpoint.active and checkpoint.z or raceCheckpoint.z
-        local tmx = tx < 0 and (MAP_HALF - math.abs(tx)) or (MAP_HALF + tx)
-        local tmy = ty < 0 and (MAP_HALF + math.abs(ty)) or (MAP_HALF - ty)
-        local bv = rotateVector({winPosX + tmx/(MAP_SIZE/sizeMap) - offsetX - centerX, winPosY + tmy/(MAP_SIZE/sizeMap) - offsetY - centerY}, angle)
-        local targetColor = imgui.GetColorU32Vec4(imgui.ImVec4(1, 0, 0, 1))  -- Red
-        draw_list:AddCircleFilled(imgui.ImVec2(bv[1] + centerX, bv[2] + centerY), 6, targetColor)
-        draw_list:AddCircle(imgui.ImVec2(bv[1] + centerX, bv[2] + centerY), 8, targetColor, 12, 2)
-        
-        -- Calculate and display distance
-        local px, py, pz = getCharCoordinates(PLAYER_PED)
-        local dist = math.sqrt((px - tx)^2 + (py - ty)^2 + (pz - tz)^2)
-        local distText
-        if dist >= 1000 then
-            distText = string.format(mapUtf8("%.1f км"), dist / 1000)
-        else
-            distText = string.format(mapUtf8("%.0f м"), dist)
-        end
-        
-        -- Draw distance text at bottom of map
-        local textSize = imgui.CalcTextSize(distText)
-        local scale = 1.5  -- Make text bigger
-        local scaledW = textSize.x * scale
-        local scaledH = textSize.y * scale
-        local textX = winPosX + (winSize - scaledW) / 2
-        local textY = winPosY + winSize - scaledH - 15
-        
-        -- Background
-        draw_list:AddRectFilled(
-            imgui.ImVec2(textX - 8, textY - 4),
-            imgui.ImVec2(textX + scaledW + 8, textY + scaledH + 4),
-            imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 0.8)),
-            4  -- rounded corners
-        )
-        
-        -- Text (draw at 1.5x scale by drawing 3 copies offset slightly for thickness)
-        local textColor = imgui.GetColorU32Vec4(imgui.ImVec4(1, 1, 1, 1))
-        imgui.SetWindowFontScale(scale)
-        draw_list:AddText(imgui.ImVec2(textX, textY), textColor, distText)
-        imgui.SetWindowFontScale(1.0)
-    else
-        -- Draw marker for custom map marker (target blip) when no checkpoint active
-        local blipRes, blipX, blipY = getTargetBlipCoordinates()
-        if blipRes then
-            local tmx = blipX < 0 and (MAP_HALF - math.abs(blipX)) or (MAP_HALF + blipX)
-            local tmy = blipY < 0 and (MAP_HALF + math.abs(blipY)) or (MAP_HALF - blipY)
-            local bv = rotateVector({winPosX + tmx/(MAP_SIZE/sizeMap) - offsetX - centerX, winPosY + tmy/(MAP_SIZE/sizeMap) - offsetY - centerY}, angle)
-            local markerPos = imgui.ImVec2(bv[1] + centerX, bv[2] + centerY)
-            
-            local targetColor = imgui.GetColorU32Vec4(imgui.ImVec4(1, 0.2, 0.2, 1))
-            draw_list:AddCircleFilled(markerPos, 6, targetColor)
-            draw_list:AddCircle(markerPos, 8, targetColor, 12, 2)
-
-            -- Calculate and display distance
-            local px, py, _ = getCharCoordinates(PLAYER_PED)
-            local dist = math.sqrt((px - blipX)^2 + (py - blipY)^2)
-            local distText
-            if dist >= 1000 then
-                distText = string.format(mapUtf8("%.1f км"), dist / 1000)
-            else
-                distText = string.format(mapUtf8("%.0f м"), dist)
-            end
-            
-            -- Draw distance text at bottom of map
-            local textSize = imgui.CalcTextSize(distText)
-            local scale = 1.5
-            local scaledW = textSize.x * scale
-            local scaledH = textSize.y * scale
-            local textX = winPosX + (winSize - scaledW) / 2
-            local textY = winPosY + winSize - scaledH - 15
-            
-            draw_list:AddRectFilled(
-                imgui.ImVec2(textX - 8, textY - 4),
-                imgui.ImVec2(textX + scaledW + 8, textY + scaledH + 4),
-                imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 0.8)),
-                4
-            )
-            
-            local textColor = imgui.GetColorU32Vec4(imgui.ImVec4(1, 1, 1, 1))
-            imgui.SetWindowFontScale(scale)
-            draw_list:AddText(imgui.ImVec2(textX, textY), textColor, distText)
-            imgui.SetWindowFontScale(1.0)
-        end
-    end
-    
-    -- Server position markers may be GPS destinations. Render circles, not squares.
-    -- Do not choose one as the route target: multiple server markers may coexist.
-    for _, icon in pairs(mapIcons) do
-        if icon.type == 0 then
-            local mx, my = MAP_HALF + icon.x, MAP_HALF - icon.y
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            if pos.x >= winPosX and pos.x <= winPosX + winSize and
-                pos.y >= winPosY and pos.y <= winPosY + winSize then
-                local r = bit.band(bit.rshift(icon.color, 24), 255) / 255
-                local g = bit.band(bit.rshift(icon.color, 16), 255) / 255
-                local b = bit.band(bit.rshift(icon.color, 8), 255) / 255
-                local color = imgui.GetColorU32Vec4(imgui.ImVec4(r, g, b, 1))
-                draw_list:AddCircleFilled(pos, 6, color, 20)
-                draw_list:AddCircle(pos, 8, imgui.GetColorU32Vec4(imgui.ImVec4(1,1,1,1)), 20, 2)
-            end
-        end
-    end
-
-    -- All classic tags are static and visible regardless of streaming distance.
-    if config.settings.showClassicTags ~= false then
-        for _, point in ipairs(pointList(config.settings.mapWorld == 0 and 0 or 1, 2)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            local r = enlargedMode and 4 or 3
-            if pos.x >= winPosX+r+1 and pos.x <= winPosX+winSize-r-1 and
-                pos.y >= winPosY+r+1 and pos.y <= winPosY+winSize-r-1 then
-                draw_list:AddCircleFilled(pos, r+1, imgui.GetColorU32Vec4(imgui.ImVec4(0.02,0.03,0.05,1)), 16)
-                draw_list:AddCircleFilled(pos, r, imgui.GetColorU32Vec4(imgui.ImVec4(0.1,0.8,1,1)), 16)
-            end
-        end
-    end
-
-    -- Manually recorded stashes: persistent positions, not live availability.
-    if config.settings.showSavedStashes ~= false then
-        for _, point in ipairs(pointList(config.settings.mapWorld == 0 and 0 or 1, 3)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            local r = enlargedMode and 6 or 4
-            if pos.x >= winPosX+r+2 and pos.x <= winPosX+winSize-r-2 and
-                pos.y >= winPosY+r+2 and pos.y <= winPosY+winSize-r-2 then
-                local a, b = imgui.ImVec2(pos.x, pos.y-r), imgui.ImVec2(pos.x+r, pos.y)
-                local c, d = imgui.ImVec2(pos.x, pos.y+r), imgui.ImVec2(pos.x-r, pos.y)
-                local yellow = imgui.GetColorU32Vec4(imgui.ImVec4(1, 0.8, 0.1, 1))
-                local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.02, 0.03, 0.05, 1))
-                draw_list:AddTriangleFilled(a,b,c,yellow)
-                draw_list:AddTriangleFilled(a,c,d,yellow)
-                draw_list:AddLine(a,b,outline,2)
-                draw_list:AddLine(b,c,outline,2)
-                draw_list:AddLine(c,d,outline,2)
-                draw_list:AddLine(d,a,outline,2)
-            end
-        end
-    end
-
-    -- Built-in points are SA-only; saved points belong to the selected map.
-    if config.settings.showPawnshops ~= false then
-        for _, point in ipairs(pointList(config.settings.mapWorld == 0 and 0 or 1, 4)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            local r = enlargedMode and 6 or 4
-            if pos.x >= winPosX+r+2 and pos.x <= winPosX+winSize-r-2 and
-                pos.y >= winPosY+r+2 and pos.y <= winPosY+winSize-r-2 then
-                local a, b = imgui.ImVec2(pos.x, pos.y-r), imgui.ImVec2(pos.x+r, pos.y)
-                local c, d = imgui.ImVec2(pos.x, pos.y+r), imgui.ImVec2(pos.x-r, pos.y)
-                local yellow = imgui.GetColorU32Vec4(imgui.ImVec4(0.3, 1, 0.5, 1))
-                local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.02, 0.03, 0.05, 1))
-                draw_list:AddTriangleFilled(a,b,c,yellow)
-                draw_list:AddTriangleFilled(a,c,d,yellow)
-                draw_list:AddLine(a,b,outline,2)
-                draw_list:AddLine(b,c,outline,2)
-                draw_list:AddLine(c,d,outline,2)
-                draw_list:AddLine(d,a,outline,2)
-            end
-        end
-    end
-
-    -- Built-in points are SA-only; saved points belong to the selected map.
-    if config.settings.showTheftPoints ~= false then
-        for index, point in ipairs(theftList(config.settings.mapWorld)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            if pos.x >= winPosX and pos.x <= winPosX + winSize and
-                pos.y >= winPosY and pos.y <= winPosY + winSize then
-                local r = enlargedMode and 7 or 5
-                local a = imgui.ImVec2(pos.x-r, pos.y-r)
-                local b = imgui.ImVec2(pos.x+r, pos.y+r)
-                local c = imgui.ImVec2(pos.x-r, pos.y+r)
-                local d = imgui.ImVec2(pos.x+r, pos.y-r)
-                local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.08, 0.02, 0.07, 0.95))
-                local red = imgui.GetColorU32Vec4(imgui.ImVec4(1, 0.15, 0.15, 1))
-                draw_list:AddLine(a, b, outline, 6)
-                draw_list:AddLine(c, d, outline, 6)
-                draw_list:AddLine(a, b, red, 3)
-                draw_list:AddLine(c, d, red, 3)
-            end
-        end
-    end
-
-    -- Draw border
-    draw_list:AddRect(imgui.ImVec2(winPosX, winPosY), imgui.ImVec2(winPosX + winSize, winPosY + winSize), imgui.GetColorU32Vec4(imgui.ImVec4(1,1,1,1)), 10, 0, 10)
-    
-    AFH_UI.Components.End()
-    imgui.PopStyleVar(3)
-end
-
-function R.drawTab()
-    if imgui.BeginChild('##AFH_FAST_MAP_SETTINGS', imgui.ImVec2(0,0), false) then
-        local enabled = imgui.new.bool(config.settings.enabled)
-        if AFH_UI.Components.Checkbox(mapUtf8('Включить Fast Map'), enabled) then config.settings.enabled = enabled[0] saveConfig() end
-        if AFH_UI.Components.Button(R.help and mapUtf8('Настройки карты') or mapUtf8('Справка по карте')) then R.help = not R.help end
-        if R.help then
-            for _, section in ipairs(MAP_HELP_SECTIONS) do
-                imgui.Separator()
-                imgui.TextUnformatted(section.title)
-                for _, row in ipairs(section.rows) do imgui.TextWrapped('%s - %s', row[1], row[2]) end
-                imgui.TextWrapped('%s', section.note)
-            end
-        else
-        -- Header
-        imgui.Text(mapUtf8("GPS: прямая линия до цели"))
-
-        imgui.Spacing()
-
-        -- Line Color
-        imgui.AlignTextToFramePadding()
-        imgui.Text(mapUtf8("Цвет линии:"))
-        imgui.SameLine(imgui.GetWindowWidth() - 180)
-        imgui.PushItemWidth(160)
-        local lineColorCombo = imgui.new.int(config.settings.lineColorIndex)
-        if combo("##linecolor", lineColorCombo, {mapUtf8("Красный"), mapUtf8("Синий"), mapUtf8("Зелёный"), mapUtf8("Жёлтый"), mapUtf8("Фиолетовый"), mapUtf8("Оранжевый"), mapUtf8("Голубой"), mapUtf8("Белый")}, 8) then
-            config.settings.lineColorIndex = lineColorCombo[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Цвет линии GPS на карте."))
-        end
-        imgui.PopItemWidth()
-        
-        imgui.Spacing()
-        
-        -- Arrow Color
-        imgui.AlignTextToFramePadding()
-        imgui.Text(mapUtf8("Цвет стрелки:"))
-        imgui.SameLine(imgui.GetWindowWidth() - 180)
-        imgui.PushItemWidth(160)
-        local arrowColorCombo = imgui.new.int(config.settings.arrowColorIndex or 4)
-        if combo("##arrowcolor", arrowColorCombo, {mapUtf8("Красный"), mapUtf8("Синий"), mapUtf8("Зелёный"), mapUtf8("Жёлтый"), mapUtf8("Розовый"), mapUtf8("Оранжевый"), mapUtf8("Голубой"), mapUtf8("Белый")}, 8) then
-            config.settings.arrowColorIndex = arrowColorCombo[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Цвет стрелки персонажа."))
-        end
-        imgui.PopItemWidth()
-        
-        imgui.Spacing()
-        
-        -- Map Key
-        imgui.AlignTextToFramePadding()
-        imgui.Text(mapUtf8("Клавиша карты:"))
-        imgui.SameLine(imgui.GetWindowWidth() - 180)
-        imgui.PushItemWidth(160)
-        captureKey('mapKey')
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Удерживайте эту клавишу для просмотра карты."))
-        end
-        imgui.PopItemWidth()
-        
-        imgui.Spacing()
-        
-        -- Enlarged Map Size
-        imgui.AlignTextToFramePadding()
-        imgui.Text(mapUtf8("Размер карты:"))
-        imgui.SameLine(imgui.GetWindowWidth() - 180)
-        imgui.PushItemWidth(160)
-        local enlargedSizeCombo = imgui.new.int(config.settings.enlargedMapSize or 0)
-        if combo("##enlargedsize", enlargedSizeCombo, {"60%", "70%", "80%", "90%"}, 4) then
-            config.settings.enlargedMapSize = enlargedSizeCombo[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Размер карты при удержании выбранной клавиши."))
-        end
-        imgui.PopItemWidth()
-        
-        imgui.Spacing()
-        
-        -- Center Enlarged Map option
-        local centerMapBool = imgui.new.bool(config.settings.centerEnlargedMap or false)
-        if AFH_UI.Components.Checkbox(mapUtf8("Карта по центру экрана"), centerMapBool) then
-            config.settings.centerEnlargedMap = centerMapBool[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Показывать карту по центру экрана.\nИначе она находится в левом нижнем углу."))
-        end
-        
-        imgui.Spacing()
-        
-        -- Hide Messages option
-        local hideMessagesBool = imgui.new.bool(config.settings.hideMessages)
-        if AFH_UI.Components.Checkbox(mapUtf8("Скрыть сообщения в чате"), hideMessagesBool) then
-            config.settings.hideMessages = hideMessagesBool[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Скрыть сообщения этого скрипта в чате."))
-        end
-        
-        imgui.Spacing()
-        
-        -- Map Opacity
-        imgui.AlignTextToFramePadding()
-        imgui.Text(mapUtf8("Непрозрачность:"))
-        imgui.SameLine(imgui.GetWindowWidth() - 180)
-        imgui.PushItemWidth(130)
-        local opacityFloat = imgui.new.float(config.settings.mapOpacity or 100)
-        if AFH_UI.Components.SliderFloat("##opacity", opacityFloat, 20, 100, "%.0f%%") then
-            config.settings.mapOpacity = math.floor(opacityFloat[0])
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Непрозрачность изображения карты (20–100%)."))
-        end
-        imgui.PopItemWidth()
-        
-        imgui.Spacing()
-        
-        local worldChoice = imgui.new.int(config.settings.mapWorld == 0 and 0 or 1)
-        if combo(mapUtf8("Карта"), worldChoice, {mapUtf8("Вайс-Сити"), mapUtf8("Сан-Андреас")}, 2) then
-            config.settings.mapWorld = worldChoice[0]
-            updateMapWorld()
-            displayPath = {}
-            saveConfig()
-        end
-        local flashingZones = imgui.new.bool(config.settings.showFlashingZones ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Мигающие зоны'), flashingZones) then
-            config.settings.showFlashingZones = flashingZones[0]
-            saveConfig()
-        end
-        local pointsVisible = imgui.new.bool(config.settings.showTheftPoints ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8("Точки угонок"), pointsVisible) then
-            config.settings.showTheftPoints = pointsVisible[0]
-            saveConfig()
-        end
-        
-        imgui.Spacing()
-        imgui.Separator()
-        imgui.Spacing()
-        
-        local classicTagsVisible = imgui.new.bool(config.settings.showClassicTags ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Граффити'), classicTagsVisible) then
-            config.settings.showClassicTags = classicTagsVisible[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8('Голубые круги - постоянные точки классической GTA SA.\nДобавить: /cord 2. Удалить ближайшую: /cord 2 del.'))
-        end
-        imgui.Spacing()
-
-        local stashesVisible = imgui.new.bool(config.settings.showSavedStashes ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Закладки - жёлтые ромбы'), stashesVisible) then
-            config.settings.showSavedStashes = stashesVisible[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8('Сохранённые закладки на выбранной карте.\nМетка не означает, что предмет сейчас на месте.'))
-        end
-        imgui.Spacing()
-
-        local pawnshops = imgui.new.bool(config.settings.showPawnshops ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Авто ломбард'), pawnshops) then
-            config.settings.showPawnshops = pawnshops[0]
-            saveConfig()
-        end
-        local familyWaypoint = imgui.new.bool(config.settings.familyCoordsWaypoint == true)
-        if AFH_UI.Components.Checkbox(mapUtf8('Метка по координатам из чата [F]'), familyWaypoint) then
-            config.settings.familyCoordsWaypoint = familyWaypoint[0]
-            saveConfig()
-        end
-        local sendRadio = imgui.new.bool(config.settings.cordSendRadio == true)
-        if AFH_UI.Components.Checkbox(mapUtf8('Отправлять координаты в /r по /cord'), sendRadio) then
-            config.settings.cordSendRadio = sendRadio[0]
-            saveConfig()
-        end
-        local middle = imgui.new.bool(config.settings.cordMiddleMouse == true)
-        if AFH_UI.Components.Checkbox(mapUtf8('Отправлять координаты в /r по клавише'), middle) then
-            config.settings.cordMiddleMouse = middle[0]
-            saveConfig()
-        end
-        imgui.Text(mapUtf8('Клавиша отправки координат:'))
-        imgui.SameLine()
-        captureKey('coordKey')
-        if config.settings.coordKey == config.settings.mapKey then
-            imgui.TextWrapped(mapUtf8('Одинаковые клавиши будут одновременно открывать карту и отправлять координаты.'))
-        end
-        if AFH_UI.Components.Button(mapUtf8('Убрать маршрут')) then clearRoute() end
-        imgui.TextWrapped(mapUtf8('/cord [1|2|3|4] [del] - угонка / граффити / закладка / авто ломбард. /gpsmap help - справка.'))
-        imgui.Spacing()
-
-
-        end
-    end
-    imgui.EndChild()
-end
-function R.wantedKeyConflict(key)
-    return (config.settings.enabled and tonumber(config.settings.mapKey) == key)
-        or (config.settings.cordMiddleMouse and tonumber(config.settings.coordKey) == key)
-end
-function R.destroy()
-    for _, texture in pairs({map_img, sa_img}) do pcall(imgui.ReleaseTexture, texture) end
-    map_img, sa_img = nil, nil
-    texturesAttempted = false
-end
-imgui.OnFrame(function() return window_state[0] and config.settings.enabled and host.spawned and host.spawned() end, drawMap)
-return R
-end
 -- END AFH EMBEDDED MODULES
 ---@diagnostic disable: undefined-global, lowercase-global
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
 --============================================================================================
-script_name("Anti-Farm Helper") script_description("Anti-Farm Helper") script_author("Nikitos...") script_version("1.5.15") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
+script_name("Anti-Farm Helper") script_description("Anti-Farm Helper") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
 'moonloader').font_flag require('lib.moonloader') local imgui = require('lib.afh_ui_compat') local AFH_UI = require 'lib.afh_ui_core'
 -- Guard SAMP natives used by render callbacks and startup code.
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
-== true end do local AFH_UPDATE_VERSION = '1.5.15' local AFH_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/hhwk/Anti-Farm/main/afh-update.json' local AFH_UPDATE_ASSET_URL =
-'https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua' local AFH_UPDATE_WORKDIR = getWorkingDirectory():gsub('\\', '/') local AFH_UPDATE_MANIFEST_TMP = AFH_UPDATE_WORKDIR ..
-'/afh_update_manifest.tmp.json' local AFH_UPDATE_STAGED_PATH = AFH_UPDATE_WORKDIR .. '/AFH-Helper-update-staged.lua.pending' local AFH_UPDATE_MAX_MANIFEST = 65536 local AFH_UPDATE_MAX_SCRIPT = 12 * 1024 * 1024 local AFH_UPDATE_BUSY = false local
-AFH_UPDATE_STATUS = require('moonloader').download_status local AFH_UPDATE_OK_FFI, AFH_UPDATE_FFI = pcall(require, 'ffi') local AFH_UPDATE_OK_BCRYPT, AFH_UPDATE_BCRYPT = false, nil if AFH_UPDATE_OK_FFI then local AFH_UPDATE_CDEF_OK = pcall(
-AFH_UPDATE_FFI.cdef,
-[[
-            typedef void* AFHU_BCRYPT_ALG_HANDLE;
-            typedef void* AFHU_BCRYPT_HASH_HANDLE;
-            typedef long AFHU_NTSTATUS;
-            typedef unsigned long AFHU_ULONG;
-            typedef unsigned char AFHU_UCHAR;
-            typedef const unsigned short* AFHU_LPCWSTR;
-            AFHU_NTSTATUS __stdcall BCryptOpenAlgorithmProvider(AFHU_BCRYPT_ALG_HANDLE *phAlgorithm, AFHU_LPCWSTR pszAlgId, AFHU_LPCWSTR pszImplementation, AFHU_ULONG dwFlags);
-            AFHU_NTSTATUS __stdcall BCryptCloseAlgorithmProvider(AFHU_BCRYPT_ALG_HANDLE hAlgorithm, AFHU_ULONG dwFlags);
-            AFHU_NTSTATUS __stdcall BCryptGetProperty(void *hObject, AFHU_LPCWSTR pszProperty, AFHU_UCHAR *pbOutput, AFHU_ULONG cbOutput, AFHU_ULONG *pcbResult, AFHU_ULONG dwFlags);
-            AFHU_NTSTATUS __stdcall BCryptCreateHash(AFHU_BCRYPT_ALG_HANDLE hAlgorithm, AFHU_BCRYPT_HASH_HANDLE *phHash, AFHU_UCHAR *pbHashObject, AFHU_ULONG cbHashObject, AFHU_UCHAR *pbSecret, AFHU_ULONG cbSecret, AFHU_ULONG dwFlags);
-            AFHU_NTSTATUS __stdcall BCryptHashData(AFHU_BCRYPT_HASH_HANDLE hHash, AFHU_UCHAR *pbInput, AFHU_ULONG cbInput, AFHU_ULONG dwFlags);
-            AFHU_NTSTATUS __stdcall BCryptFinishHash(AFHU_BCRYPT_HASH_HANDLE hHash, AFHU_UCHAR *pbOutput, AFHU_ULONG cbOutput, AFHU_ULONG dwFlags);
-            AFHU_NTSTATUS __stdcall BCryptDestroyHash(AFHU_BCRYPT_HASH_HANDLE hHash);
+== true end do
+    local AFH_UPDATE_VERSION = '1.5.17'
+    local UPDATE_HOST = 'raw.githubusercontent.com'
+    local UPDATE_PATH = '/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua'
+    local UPDATE_MAX_BYTES = 12 * 1024 * 1024
+
+    local function say(text)
+        pcall(sampAddChatMessage, '[Anti-Farm Helper] {ffffff}[Updater] ' .. tostring(text), 0xFFFFFFFF)
+    end
+    local function parse(version)
+        if type(version) ~= 'string' then return nil end
+        local a, b, c = version:match('^(%d+)%.(%d+)%.(%d+)$')
+        if not a then return nil end
+        return {tonumber(a), tonumber(b), tonumber(c)}
+    end
+    local function versionOf(source)
+        local version = source:match("local%s+AFH_UPDATE_VERSION%s*=%s*['\"]([%d%.]+)['\"]")
+        if parse(version) then return version end
+    end
+    local function compare(left, right)
+        local a, b = parse(left), parse(right)
+        if not a or not b then return nil end
+        for i = 1, 3 do
+            if a[i] > b[i] then return 1 end
+            if a[i] < b[i] then return -1 end
+        end
+        return 0
+    end
+    local function backup(path)
+        local input, err = io.open(path, 'rb')
+        if not input then return false, err end
+        local data, readError = input:read('*a')
+        local inputClosed = input:close()
+        if not data or not inputClosed then return false, readError or 'не удалось прочитать текущий файл' end
+        local backupPath = path .. '.' .. os.date('%Y%m%d-%H%M%S') .. '-' .. tostring({}):match('0x%x+') .. '.bak'
+        local output, writeError = io.open(backupPath, 'wb')
+        if not output then return false, writeError end
+        local wrote = output:write(data)
+        local closed, closeError = output:close()
+        if not wrote or not closed then os.remove(backupPath); return false, closeError or 'не удалось сохранить резервную копию' end
+        return true
+    end
+    local function compile(source)
+        if source:byte(1) == 27 then error('Ожидался исходный код Lua, получен bytecode') end
+        local chunk, syntaxError = loadstring(source, '@Anti-Farm-Helper-Update')
+        if not chunk then error('Ошибка синтаксиса Lua: ' .. tostring(syntaxError)) end
+        return true
+    end
+    local function install(data, version)
+        if type(data) ~= 'string' or versionOf(data) ~= version or compare(version, AFH_UPDATE_VERSION) ~= 1 then
+            error('Проверенная версия больше не совпадает. Запустите /afhupdate снова.')
+        end
+        compile(data)
+        local destination = thisScript().path
+        if type(destination) ~= 'string' or destination == '' then error('Не удалось определить путь скрипта') end
+        local files = require('lib.afh_config_io')
+        local ok, err = files.write(destination, data, backup)
+        if not ok then error('Не удалось сохранить обновление: ' .. tostring(err)) end
+        say('Установлена версия ' .. version .. '. Перезагружаю скрипт.')
+    end
+    -- The worker owns all WinHTTP handles. It does not call MoonLoader or register native callbacks.
+    local function fetchUpdate(host, path, limit)
+        local ffi = require('ffi')
+        if ffi.os ~= 'Windows' then return nil, 'Windows is required for this updater' end
+        ffi.cdef[[
+            void * __stdcall WinHttpOpen(const wchar_t *, unsigned long, const wchar_t *, const wchar_t *, unsigned long);
+            int __stdcall WinHttpSetTimeouts(void *, int, int, int, int);
+            void * __stdcall WinHttpConnect(void *, const wchar_t *, unsigned short, unsigned long);
+            void * __stdcall WinHttpOpenRequest(void *, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t **, unsigned long);
+            int __stdcall WinHttpSetOption(void *, unsigned long, void *, unsigned long);
+            int __stdcall WinHttpSendRequest(void *, const wchar_t *, unsigned long, void *, unsigned long, unsigned long, uintptr_t);
+            int __stdcall WinHttpReceiveResponse(void *, void *);
+            int __stdcall WinHttpQueryHeaders(void *, unsigned long, const wchar_t *, void *, unsigned long *, unsigned long *);
+            int __stdcall WinHttpReadData(void *, void *, unsigned long, unsigned long *);
+            int __stdcall WinHttpCloseHandle(void *);
+            unsigned long __stdcall GetLastError(void);
+            unsigned long __stdcall GetTickCount(void);
         ]]
-) if AFH_UPDATE_CDEF_OK then AFH_UPDATE_OK_BCRYPT, AFH_UPDATE_BCRYPT = pcall(function() return AFH_UPDATE_FFI.load('bcrypt') end) end end local function afh_update_say(text) pcall(sampAddChatMessage, '[Anti-Farm Helper] {ffffff}[Updater] ' ..
-tostring(text), 0xFFFFFFFF) end local function afh_update_remove(path) if type(doesFileExist) == 'function' and doesFileExist(path) then pcall(os.remove, path) end end local function afh_update_utf8_to_cp1251(text) local ok_encoding, encoding_module
-= pcall(require, 'encoding') if ok_encoding and encoding_module and encoding_module.UTF8 then local ok_convert, converted = pcall(function() return encoding_module.UTF8:decode(text) end) if ok_convert and type(converted) == 'string' then return
-converted end end return tostring(text):gsub('[\128-\255]', '?') end local function afh_update_read(path, max_size) local file = io.open(path, 'rb') if not file then return nil, 'file could not be opened' end local size = file:seek('end') or 0 file:
-seek('set', 0) if size < 1 or size > max_size then file:close(); return nil, 'file size is invalid' end local data = file:read('*a') or '' file:close() if #data ~= size then return nil, 'file read was incomplete' end return data end local function
-afh_update_wide_ascii(text) local wide = AFH_UPDATE_FFI.new('unsigned short[?]', #text + 1) for i = 1, #text do wide[i - 1] = text:byte(i) end wide[#text] = 0 return wide end local function afh_update_sha256(data) if not (AFH_UPDATE_OK_FFI and
-AFH_UPDATE_OK_BCRYPT) then return nil, 'Windows bcrypt SHA-256 is unavailable' end local ffi, bcrypt = AFH_UPDATE_FFI, AFH_UPDATE_BCRYPT local algorithm = ffi.new('AFHU_BCRYPT_ALG_HANDLE[1]') local hash = ffi.new('AFHU_BCRYPT_HASH_HANDLE[1]') local
-function cleanup() if hash[0] ~= nil and hash[0] ~= ffi.NULL then pcall(bcrypt.BCryptDestroyHash, hash[0]) end if algorithm[0] ~= nil and algorithm[0] ~= ffi.NULL then pcall(bcrypt.BCryptCloseAlgorithmProvider, algorithm[0], 0) end end local
-algorithm_name = afh_update_wide_ascii('SHA256') local status = bcrypt.BCryptOpenAlgorithmProvider(algorithm, algorithm_name, nil, 0) if tonumber(status) < 0 then return nil, 'could not start SHA-256 provider' end local object_length = ffi.new(
-'AFHU_ULONG[1]') local returned = ffi.new('AFHU_ULONG[1]') local property_name = afh_update_wide_ascii('ObjectLength') status = bcrypt.BCryptGetProperty(algorithm[0], property_name, ffi.cast('AFHU_UCHAR*', object_length), ffi.sizeof('AFHU_ULONG'),
-returned, 0) if tonumber(status) < 0 or tonumber(object_length[0]) < 1 or tonumber(object_length[0]) > 1048576 then cleanup(); return nil, 'could not get SHA-256 buffer size' end local object = ffi.new('AFHU_UCHAR[?]', tonumber(object_length[0]))
-status = bcrypt.BCryptCreateHash(algorithm[0], hash, object, object_length[0], nil, 0, 0) if tonumber(status) < 0 then cleanup(); return nil, 'could not create SHA-256 hash' end local input = ffi.new('AFHU_UCHAR[?]', #data) ffi.copy(input, data, #
-data) status = bcrypt.BCryptHashData(hash[0], input, #data, 0) if tonumber(status) < 0 then cleanup(); return nil, 'could not calculate SHA-256 hash' end local output = ffi.new('AFHU_UCHAR[32]') status = bcrypt.BCryptFinishHash(hash[0], output, 32, 0
-) if tonumber(status) < 0 then cleanup(); return nil, 'could not finish SHA-256 hash' end local digest = ffi.string(output, 32) cleanup() return (digest:gsub('.', function(char) return string.format('%02x', char:byte()) end)) end local function
-afh_update_parse_version(version) if type(version) ~= 'string' or not version:match('^%d+%.%d+%.%d+$') then return nil end local major, minor, patch = version:match('^(%d+)%.(%d+)%.(%d+)$') return { tonumber(major), tonumber(minor), tonumber(patch) }
-end local function afh_update_compare_versions(left, right) local a, b = afh_update_parse_version(left), afh_update_parse_version(right) if not a or not b then return nil end for index = 1, 3 do if a[index] > b[index] then return 1 end if a[index] <
-b[index] then return -1 end end return 0 end local function afh_update_read_manifest() local contents, err = afh_update_read(AFH_UPDATE_MANIFEST_TMP, AFH_UPDATE_MAX_MANIFEST) afh_update_remove(AFH_UPDATE_MANIFEST_TMP) if not contents then return nil,
-err end local ok, manifest = pcall(decodeJson, contents) if not ok or type(manifest) ~= 'table' then return nil, 'invalid JSON manifest' end if not afh_update_parse_version(manifest.version) then return nil,
-'manifest version must be MAJOR.MINOR.PATCH' end if type(manifest.download_url) ~= 'string' or manifest.download_url ~= AFH_UPDATE_ASSET_URL then return nil, 'download URL does not match the configured GitHub file' end if type(manifest.sha256)
-~= 'string' or #manifest.sha256 ~= 64 or manifest.sha256:find('[^0-9a-fA-F]') then return nil, 'manifest SHA-256 is invalid' end if type(manifest.changelog) ~= 'string' then manifest.changelog = '' end manifest.changelog = afh_update_utf8_to_cp1251(
-manifest.changelog:gsub('[\r\n]+', ' '):sub(1, 350)) return manifest end local function afh_update_stage(manifest) afh_update_remove(AFH_UPDATE_STAGED_PATH) local finished = false local function done(success_status) if finished then return end
-finished = true if success_status ~= true or not doesFileExist(AFH_UPDATE_STAGED_PATH) then AFH_UPDATE_BUSY = false afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('Не удалось скачать файл обновления. Рабочая версия не изменена.') return end
-local data, read_err = afh_update_read(AFH_UPDATE_STAGED_PATH, AFH_UPDATE_MAX_SCRIPT) if not data then AFH_UPDATE_BUSY = false; afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('Скачанный файл отклонён: ' .. tostring(read_err) .. '.') return
-end local actual_hash, hash_err = afh_update_sha256(data) if not actual_hash then AFH_UPDATE_BUSY = false; afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('Не удалось проверить SHA-256: ' .. tostring(hash_err) .. '.') return end if
-actual_hash:lower() ~= manifest.sha256:lower() then AFH_UPDATE_BUSY = false; afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('SHA-256 не совпадает. Файл удалён, установка отменена.') return end local declared_version = data:match(
-"local%s+AFH_UPDATE_VERSION%s*=%s*['\"]([%d%.]+)['\"]") if declared_version ~= manifest.version then AFH_UPDATE_BUSY = false; afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('Версия внутри файла не совпадает с манифестом. Файл удалён.')
-return end local compile_fn, syntax_err = loadstring(data, '@AFH-Update-Staged') if not compile_fn then AFH_UPDATE_BUSY = false; afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('Lua-проверка не пройдена: ' .. tostring(syntax_err) ..
-'. Файл удалён.') return end compile_fn = nil AFH_UPDATE_BUSY = false afh_update_say('Версия ' .. manifest.version .. ' скачана и проверена (SHA-256 и синтаксис).') afh_update_say('Файл пока НЕ установлен: ' .. AFH_UPDATE_STAGED_PATH) afh_update_say(
-'Перед ручной заменой сохрани резервную копию текущего .lua.') end local ok, err = pcall(downloadUrlToFile, manifest.download_url, AFH_UPDATE_STAGED_PATH, function(_, status) if status == AFH_UPDATE_STATUS.STATUS_ENDDOWNLOADDATA or status ==
-AFH_UPDATE_STATUS.STATUSEX_ENDDOWNLOAD then done(true) end end) if not ok then AFH_UPDATE_BUSY = false afh_update_remove(AFH_UPDATE_STAGED_PATH) afh_update_say('Ошибка запуска загрузки: ' .. tostring(err)) end end local AFH_UPDATER = {} function
-AFH_UPDATER.check(args) if AFH_UPDATE_BUSY then afh_update_say('Проверка или загрузка уже выполняется.') return end local force_stage = tostring(args or ''):lower():match('^%s*(.-)%s*$') == 'stage' AFH_UPDATE_BUSY = true afh_update_remove(
-AFH_UPDATE_MANIFEST_TMP) local manifest_url = AFH_UPDATE_MANIFEST_URL .. '?nocache=' .. tostring(os.time()) local finished = false local function manifest_done() if finished then return end finished = true local manifest, err =
-afh_update_read_manifest() if not manifest then AFH_UPDATE_BUSY = false afh_update_say('Не удалось проверить обновления: ' .. tostring(err) .. '.') return end local comparison = afh_update_compare_versions(manifest.version, AFH_UPDATE_VERSION) if
-comparison == nil then AFH_UPDATE_BUSY = false afh_update_say('Не удалось сравнить версии.') return end if comparison < 0 then AFH_UPDATE_BUSY = false afh_update_say('Манифест старее установленной версии (' .. manifest.version .. ' < ' ..
-AFH_UPDATE_VERSION .. '). Проверь публикацию.') return end if comparison == 0 and not force_stage then AFH_UPDATE_BUSY = false afh_update_say('Установлена последняя версия: ' .. AFH_UPDATE_VERSION .. '.') return end if comparison > 0 then
-afh_update_say('Найдено обновление ' .. AFH_UPDATE_VERSION .. ' -> ' .. manifest.version .. '.') if manifest.changelog ~= '' then afh_update_say('Изменения: ' .. manifest.changelog) end else afh_update_say(
-'Проверочный режим: скачиваю текущую версию ' .. manifest.version .. ' без установки.') end afh_update_say('Загружаю файл во временное место и проверяю его...') afh_update_stage(manifest) end local ok, err = pcall(downloadUrlToFile, manifest_url,
-AFH_UPDATE_MANIFEST_TMP, function(_, status) if status == AFH_UPDATE_STATUS.STATUS_ENDDOWNLOADDATA or status == AFH_UPDATE_STATUS.STATUSEX_ENDDOWNLOAD then manifest_done() end end) if not ok then AFH_UPDATE_BUSY = false afh_update_remove(
-AFH_UPDATE_MANIFEST_TMP) afh_update_say('Не удалось запустить проверку: ' .. tostring(err) .. '.') end end _G.AFH_UPDATER = AFH_UPDATER end print('Инициализация скрипта версии ' .. thisScript().version)
+        local http, kernel = ffi.load('winhttp'), ffi.load('kernel32')
+        local function wideASCII(value)
+            local buffer = ffi.new('wchar_t[?]', #value + 1)
+            for i = 1, #value do buffer[i - 1] = value:byte(i) end
+            return buffer
+        end
+        local function requireSuccess(operation, ok)
+            if ok == nil or ok == 0 then
+                error(operation .. ': ' .. tonumber(kernel.GetLastError()), 0)
+            end
+            return ok
+        end
+        local session, connection, request
+        local ok, body = pcall(function()
+            local start = tonumber(kernel.GetTickCount())
+            session = requireSuccess('WinHttpOpen', http.WinHttpOpen(wideASCII('Anti-Farm Helper'), 4, nil, nil, 0))
+            requireSuccess('WinHttpSetTimeouts', http.WinHttpSetTimeouts(session, 5000, 5000, 5000, 5000))
+            connection = requireSuccess('WinHttpConnect', http.WinHttpConnect(session, wideASCII(host), 443, 0))
+            request = requireSuccess('WinHttpOpenRequest', http.WinHttpOpenRequest(
+                connection, nil, wideASCII(path), nil, nil, nil, 0x00800000)) -- WINHTTP_FLAG_SECURE
+            local noRedirects = ffi.new('unsigned long[1]', 2) -- WINHTTP_DISABLE_REDIRECTS
+            requireSuccess('WinHttpSetOption', http.WinHttpSetOption(request, 63, noRedirects, ffi.sizeof(noRedirects)))
+            requireSuccess('WinHttpSendRequest', http.WinHttpSendRequest(request, nil, 0, nil, 0, 0, 0))
+            requireSuccess('WinHttpReceiveResponse', http.WinHttpReceiveResponse(request, nil))
+            local status = ffi.new('unsigned long[1]')
+            local statusSize = ffi.new('unsigned long[1]', ffi.sizeof(status))
+            requireSuccess('WinHttpQueryHeaders', http.WinHttpQueryHeaders(request, 0x20000013, nil, status, statusSize, nil))
+            if status[0] ~= 200 then error('HTTP ' .. tonumber(status[0]), 0) end
+
+            local buffer, count = ffi.new('uint8_t[16384]'), ffi.new('unsigned long[1]')
+            local chunks, total = {}, 0
+            while true do
+                if (tonumber(kernel.GetTickCount()) - start) % 4294967296 > 25000 then error('request timeout', 0) end
+                requireSuccess('WinHttpReadData', http.WinHttpReadData(request, buffer, ffi.sizeof(buffer), count))
+                local received = tonumber(count[0])
+                if received == 0 then break end
+                total = total + received
+                if total > limit then error('response exceeds the size limit', 0) end
+                chunks[#chunks + 1] = ffi.string(buffer, received)
+            end
+            return table.concat(chunks)
+        end)
+        if request ~= nil then http.WinHttpCloseHandle(request) end
+        if connection ~= nil then http.WinHttpCloseHandle(connection) end
+        if session ~= nil then http.WinHttpCloseHandle(session) end
+        if not ok then return nil, tostring(body) end
+        return body
+    end
+
+    local manifestPath = '/hhwk/Anti-Farm/main/afh-update.json'
+    local request, job, reloadAt
+    local addonStatus = {}
+    local nextPoll = 0
+    local availableVersion
+
+    local function log(message)
+        print('[Anti-Farm Helper] Updater: ' .. message)
+    end
+
+    local function validateManifest(data)
+        local manifest = decodeJson(data)
+        if type(manifest) ~= 'table' or not parse(manifest.version) then
+            error('Некорректная версия в манифесте.', 0)
+        end
+        if manifest.download_url ~= 'https://' .. UPDATE_HOST .. UPDATE_PATH or
+            type(manifest.sha256) ~= 'string' or #manifest.sha256 ~= 64 or manifest.sha256:find('[^%x]') then
+            error('Некорректный адрес или SHA-256 в манифесте.', 0)
+        end
+        manifest.sha256 = manifest.sha256:lower()
+        return manifest
+    end
+
+    local function sha256(data)
+        local ffi = require('ffi')
+        ffi.cdef[[
+            int __stdcall CryptHashCertificate2(const wchar_t *, unsigned long, void *,
+                const unsigned char *, unsigned long, unsigned char *, unsigned long *);
+        ]]
+        local crypt = ffi.load('crypt32')
+        local algorithm = ffi.new('wchar_t[7]', 83, 72, 65, 50, 53, 54, 0)
+        local digest = ffi.new('unsigned char[32]')
+        local size = ffi.new('unsigned long[1]', 32)
+        if crypt.CryptHashCertificate2(algorithm, 0, nil, data, #data, digest, size) == 0 or size[0] ~= 32 then
+            error('Не удалось вычислить SHA-256.', 0)
+        end
+        return (ffi.string(digest, 32):gsub('.', function(byte) return ('%02x'):format(byte:byte()) end))
+    end
+
+    local function acceptResult(current, data)
+        if current.kind == 'addon_manifest' then
+            local manifest = decodeJson(data)
+            local entry = type(manifest) == 'table' and type(manifest.addons) == 'table' and manifest.addons[current.id]
+            if type(entry) ~= 'table' or entry.api ~= 1 or type(entry.sha256) ~= 'string'
+                or #entry.sha256 ~= 64 or entry.sha256:find('[^%x]') then
+                error('Дополнение для этой версии ещё не опубликовано.', 0)
+            end
+            request = {kind = 'addon', id = current.id, sha256 = entry.sha256:lower()}
+            return
+        end
+        if current.kind == 'addon' then
+            if sha256(data) ~= current.sha256 then error('SHA-256 дополнения не совпадает.', 0) end
+            AFH_ADDONS.save(current.id, data)
+            addonStatus[current.id] = {text = 'Скачано. Дополнение загрузится при следующем запуске.', installed = true}
+            return
+        end
+        if current.kind == 'manifest' then
+            local manifest = validateManifest(data)
+            local order = compare(manifest.version, AFH_UPDATE_VERSION)
+            if order <= 0 then
+                availableVersion = nil
+                if not current.quiet then say('Установлена актуальная версия: ' .. AFH_UPDATE_VERSION) end
+            else
+                availableVersion = manifest.version
+                if current.install then
+                    request = {kind = 'script', manifest = manifest}
+                elseif not current.quiet then
+                    say('Доступна версия ' .. manifest.version .. '. Для установки введите /afhupdate install.')
+                end
+            end
+            return
+        end
+
+        local manifest = current.manifest
+        if sha256(data) ~= manifest.sha256 then error('SHA-256 скачанного Lua не совпадает с манифестом.', 0) end
+        if versionOf(data) ~= manifest.version or not data:find('script_name("Anti-Farm Helper")', 1, true) or
+            not data:match('%-%- AFH file complete%s*$') then
+            error('Скачанный Lua не прошёл проверку версии и структуры.', 0)
+        end
+        install(data, manifest.version)
+        reloadAt = getGameTimer() + 500
+    end
+
+    local function complete(data, err)
+        local current = request
+        job, request = nil, nil
+        local ok = type(data) == 'string'
+        if ok then ok, err = pcall(acceptResult, current, data) end
+        if ok then
+            log(current.kind .. ' processed')
+        else
+            local message = tostring(err or 'пустой ответ'):gsub('^.-:%d+: ', '')
+            log(current.kind .. ' failed: ' .. message)
+            if current.id then addonStatus[current.id] = {text = 'Ошибка загрузки: ' .. message}
+            elseif not current.quiet then say('Проверка обновлений: ' .. message) end
+        end
+    end
+
+    local updater = {}
+    function updater.availableVersion()
+        return availableVersion
+    end
+
+    function updater.check(args, quiet)
+        if IS_MOBILE then
+            if not quiet then say('Проверка обновлений доступна в Windows.') end
+            return
+        end
+        if reloadAt then return end
+        local installRequested = tostring(args or ''):lower():match('^%s*install%s*$') ~= nil
+        if request then
+            if installRequested and request.kind == 'manifest' then request.install = true end
+            if not quiet then
+                request.quiet = false
+                say('Проверка обновлений уже выполняется.')
+            end
+            return
+        end
+        request = {kind = 'manifest', install = installRequested, quiet = quiet == true}
+    end
+
+    function updater.canInstall()
+        return not reloadAt and not (request and request.id)
+    end
+
+    function updater.addonState(id)
+        local busy = request and request.id == id
+        if busy then return 'Загрузка дополнения…', true end
+        local state = addonStatus[id]
+        return state and state.text, false, state and state.installed
+    end
+
+    function updater.downloadAddon(id)
+        if not AFH_ADDONS.isKnown(id) then return end
+        if IS_MOBILE then
+            addonStatus[id] = {text = 'Загрузка дополнений доступна в Windows.'}
+        elseif request or reloadAt then
+            addonStatus[id] = {text = 'Другая загрузка ещё выполняется. Попробуйте снова.'}
+        else
+            request = {kind = 'addon_manifest', id = id}
+        end
+    end
+
+    function updater.tick()
+        if not request and not reloadAt then return end
+        local now = getGameTimer()
+        if reloadAt then
+            if now >= reloadAt then
+                reloadAt = nil
+                reload_script = true
+                thisScript():reload()
+            end
+            return
+        end
+        if now < nextPoll then return end
+        nextPoll = now + 100
+        if not job then
+            local path, limit = manifestPath, 32768
+            if request.kind == 'script' then
+                path, limit = UPDATE_PATH, UPDATE_MAX_BYTES
+            elseif request.kind == 'addon' then
+                path, limit = '/hhwk/Anti-Farm/main/addons/' .. request.id .. '.lua', 4 * 1024 * 1024
+            end
+            log(request.kind .. ' starting')
+            local ok, worker = pcall(function()
+                return require('effil').thread(fetchUpdate)(UPDATE_HOST, path .. '?nocache=' .. os.time(), limit)
+            end)
+            if ok then
+                job = worker
+                log(request.kind .. ' worker started')
+            else
+                complete(nil, worker)
+            end
+            return
+        end
+
+        local ok, status, err = pcall(job.status, job)
+        if not ok then
+            complete(nil, status)
+        elseif status == 'completed' then
+            log(request.kind .. ' worker completed')
+            local received, data, fetchError = pcall(job.get, job)
+            if received then complete(data, fetchError)
+            else complete(nil, data) end
+        elseif status == 'failed' or status == 'canceled' then
+            complete(nil, err or status)
+        end
+    end
+    _G.AFH_UPDATER = updater
+end print('Инициализация скрипта версии ' .. thisScript().version)
 -- =====================================================================
 -- ANTI-FARM HELPER UI
 -- =====================================================================
@@ -3666,7 +1610,16 @@ next = {} else nioPieSanitizeMenu(item.next, depth + 1, ancestors) end item.acti
 end ancestors[items] = nil return items end local ffi = require('ffi') local effil = require('effil') local function load_fa_for_courier() local fa_path = worked_dir .. '/lib/fAwesome6_solid.lua' local file = io.open(fa_path, 'rb') if not file then
 print('[Anti-Farm Helper] fAwesome6_solid.lua not found: ' .. fa_path) return require('fAwesome6_solid') end local source = file:read('*a') file:close() local marker =
 "imgui.GetIO().Fonts:AddFontFromFileTTF('trebucbd.ttf', fontsize or 14.0, nil, glyph_ranges)" local pos = source:find(marker, 1, true) if not pos then print('[Anti-Farm Helper] fAwesome6_solid.lua format not recognized; using original module.')
-return require('fAwesome6_solid') end source = source:sub(1, pos - 1) .. "    -- Anti-Farm Helper: helper supplies the base font; FA6 is merge-only.\n    " .. source:sub(pos + #marker) local chunk, err = loadstring(source, '@' .. fa_path) if not
+return require('fAwesome6_solid') end source = source:sub(1, pos - 1) .. "    -- Anti-Farm Helper: helper supplies the base font; FA6 is merge-only.\n    " .. source:sub(pos + #marker) -- Keep FA glyph ranges alive until atlas builds/rebuilds; ImGui stores a raw pointer.
+local range_decl = "local iconRanges = imgui.new.ImWchar[3](0xe005, 0xf8ff, 0)"
+local range_pos = source:find(range_decl, 1, true)
+if range_pos then
+    source = "local AFH_ICON_RANGES = require('mimgui').new.ImWchar[3](0xe005, 0xf8ff, 0)\n" ..
+        source:sub(1, range_pos - 1) .. "local iconRanges = AFH_ICON_RANGES" .. source:sub(range_pos + #range_decl)
+else
+    print('[Anti-Farm Helper] Font Awesome glyph range format not recognized; lifetime fix not applied.')
+end
+local chunk, err = loadstring(source, '@' .. fa_path) if not
 chunk then print('[Anti-Farm Helper] Could not load patched fAwesome6_solid.lua: ' .. tostring(err)) return require('fAwesome6_solid') end local ok, module = pcall(chunk) if not ok then print('[Anti-Farm Helper] Patched fAwesome6_solid.lua failed: '
 .. tostring(module)) return require('fAwesome6_solid') end return module end local fa = load_fa_for_courier() local sampev = require('samp.events')
 -- Arizona CEF packet bridge (kept outside the main chunk's local-variable register limit).
@@ -4164,21 +2117,29 @@ end)
 NIO.Stun.selfFrame.HideCursor = true
 NIO.Stun.selfFrame.LockPlayer = false
 
--- Scanner Core V1: vehicle-only, shared streamed cache, no input capture.
+-- Scanner Core V1: vehicle-only acquisition, persistent lock, shared streamed cache, no input capture.
 do
-    local S = {active=false, alpha=0, key=0x02, lockKey=0x43, radius=0.14, range=20, untilTime=0}
+    local S = {active=false, alpha=0, key=0x02, lockKey=0x43, radius=0.14, range=30, untilTime=0}
     NIO.Scanner = S
     S.hiddenTags = {}
     -- Server tag settings are observed when available; custom client rendering is not exposed.
     local previousInit = sampev.onInitGame
     sampev.onInitGame = function(playerId, hostName, serverSettings, ...)
         S.hiddenTags = {}
-        S.range = 20
+        S.range = 30
         S.tagsEnabled = nil
+        S.tagLOS = true
+        S.locked, S.active, S.request = nil, false, false
         if type(serverSettings)=='table' then
             local dist=tonumber(serverSettings.nameTagDrawDist or serverSettings.nametagDrawDist)
-            if dist and dist>0 then S.range=math.min(20,dist) end
-            if serverSettings.showNameTags==false or serverSettings.showNameTags==0 then S.tagsEnabled=false end
+            if dist and dist>=0 and dist<math.huge then S.range=dist end
+            print(string.format("[AFH Scanner] Server nametag distance: %.1f", S.range))
+            local los = serverSettings.nameTagLOS
+            if los == nil then los = serverSettings.nametagLOS end
+            if los ~= nil then S.tagLOS = los ~= false and los ~= 0 end
+            local show = serverSettings.showPlayerTags
+            if show == nil then show = serverSettings.showNameTags end
+            if show==false or show==0 then S.tagsEnabled=false end
         end
         if previousInit then return previousInit(playerId,hostName,serverSettings,...) end
     end
@@ -4192,23 +2153,23 @@ do
         S.request, S.wasDown = false,true
         S.panelAlpha, S.lineAlpha, S.lineTarget = 0,0,nil
     end
+    S.clearSession = reset
     local function available()
-        return afhIsLocalPlayerSpawnedSafe() and isCharInAnyCar(PLAYER_PED) and not isPauseMenuActive()
+        local ok, ready = pcall(isSampAvailable)
+        return ok and ready and not isPauseMenuActive()
+    end
+    local previousQuit = sampev.onPlayerQuit
+    sampev.onPlayerQuit = function(id, ...)
+        S.hiddenTags[id] = nil
+        if S.locked and S.locked.id == id then reset() end
+        if previousQuit then return previousQuit(id, ...) end
     end
     local function blocked()
         return sampIsChatInputActive() or sampIsDialogActive() or sampIsCursorActive()
     end
-    local function outsideOwnVehicle(ped, ownVehicle)
-        return ownVehicle ~= nil and ped ~= PLAYER_PED and targetGetVehicleForPed(ped) ~= ownVehicle
-    end
-
     function S.getId()
         local lock = S.locked
-        if not lock or not available() or not NIO.RP.isPlayerValid(lock.id, lock.nick) then return nil end
-        local ownVehicle = targetGetVehicleForPed(PLAYER_PED)
-        if not ownVehicle then return nil end
-        local ok, found, ped = pcall(sampGetCharHandleBySampPlayerId, lock.id)
-        if ok and found and ped and doesCharExist(ped) and not outsideOwnVehicle(ped, ownVehicle) then return nil end
+        if not lock or not NIO.RP.isPlayerValid(lock.id, lock.nick) then return nil end
         return lock.id
     end
 
@@ -4216,13 +2177,25 @@ do
         return S.locked == lock and S.config.enabled and S.getId() == lock.id
     end
     function S.tick()
-        if not S.config or not S.config.enabled or not available() then reset() return end
+        if not S.config or not S.config.enabled then reset() return end
         S.key,S.lockKey=S.config.key,S.config.lockKey
-        if S.locked and not S.getId() then S.locked=nil S.untilTime=0 end
         local down=isKeyDown(S.key)
-        if blocked() then S.active=false S.candidate=nil S.request=false S.alpha=0 S.panelAlpha=0 S.lineAlpha=0 S.lineTarget=nil S.wasDown=down return end
-        if down and not S.wasDown then
-            S.active=true S.candidate=nil S.untilTime=0 S.locked=nil
+        -- Local spawn/vehicle transitions must not destroy the selected identity.
+        -- Never dispatch commands while identity validation fails.
+        if S.locked then
+            if S.getId() then S.locked.invalidSince=nil
+            else
+                local now=getGameTimer()
+                S.locked.invalidSince=S.locked.invalidSince or now
+                if now-S.locked.invalidSince>=3000 then S.locked=nil S.untilTime=0 end
+            end
+        end
+        if not available() or blocked() then S.active=false S.candidate=nil S.request=false S.alpha=0 S.panelAlpha=0 S.lineAlpha=0 S.lineTarget=nil S.wasDown=down return end
+        if not afhIsLocalPlayerSpawnedSafe() or not isCharInAnyCar(PLAYER_PED) then
+            S.active=false S.candidate=nil S.request=false S.alpha=0
+        elseif down and not S.wasDown then
+            S.active=true S.candidate=nil S.untilTime=0
+            S.refreshCandidates=true
         elseif not down then
             S.active=false S.candidate=nil S.request=false
         end
@@ -4234,7 +2207,7 @@ do
             S.locked=nil S.untilTime=0
         end
         if not S.active then S.request=false end
-        if S.locked and not S.active then
+        if S.locked and not S.active and S.getId() then
             for _,b in ipairs(S.config.binds) do
                 if b.key~=S.key and b.key~=S.lockKey and b.key~=123 and isKeyJustPressed(b.key) then
                     local target=S.locked
@@ -4275,15 +2248,7 @@ do
     local function color(r,g,b,a)
         return imgui.ColorConvertFloat4ToU32(imgui.ImVec4(r,g,b,a))
     end
-    -- Stage 7: bounded reusable scanner geometry and per-frame RGB samples.
-    local ringCache={count=0,cos={},sin={},points={},red={},green={},blue={}}
-    local ringLayers={{8,0.045},{5,0.10},{3,0.20},{1.6,0.95}}
-    local shadowOffsets={{-1,0},{1,0},{0,-1},{0,1}}
-    local function rgbSample(h)
-        return 0.55+0.45*math.cos((h+0)*math.pi*2),
-               0.55+0.45*math.cos((h+1/3)*math.pi*2),
-               0.55+0.45*math.cos((h+2/3)*math.pi*2)
-    end
+    local shadowOffsets={{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1}}
     S.frame=imgui.OnFrame(function()
         return S.config and S.config.enabled and available() and not blocked() and (S.active or S.locked or S.alpha>0.01 or getGameTimer()<S.untilTime)
     end,function(frame)
@@ -4301,40 +2266,59 @@ do
         local ringR=r*(0.94+0.06*a)
         local dl=imgui.GetForegroundDrawList and imgui.GetForegroundDrawList() or imgui.GetBackgroundDrawList()
         local center=imgui.ImVec2(cx,cy)
-        local best,bestSq=nil,r*r
-        if S.active then
-            -- Resolve the occupied vehicle regardless of the local player's seat.
+        local best,bestSq,bestPriority=nil,math.huge,-1
+        if S.active and isCharInAnyCar(PLAYER_PED) then
             if S.tagsEnabled ~= false then
-                local eligible = {}
-                local ownVehicle = targetGetVehicleForPed(PLAYER_PED)
                 local ax,ay,az=getActiveCameraCoordinates()
-                for _,e in ipairs(NIO.PlayerCache.getStreamed()) do
-                    if not S.hiddenTags[e.id] and doesCharExist(e.ped) and isCharOnScreen(e.ped) and sampIsPlayerConnected(e.id)
-                        and outsideOwnVehicle(e.ped, ownVehicle) then
-                        local x,y,z=getCharCoordinates(e.ped)
-                        local dx,dy,dz=x-ax,y-ay,z+1.05-az
-                        if dx*dx+dy*dy+dz*dz<=S.range*S.range then
-                            local px,py=convert3DCoordsToScreen(x,y,z+1.05)
-                            if px and py then
-                                local q=(px-cx)^2+(py-cy)^2
-                                if q<=r*r and isLineOfSightClear(ax,ay,az,x,y,z+1.05,true,false,false,true,true,false,false) then
-                                    local p=imgui.ImVec2(px,py)
-                                    dl:AddLine(center,p,color(1,1,1,0.38*a),1)
-                                    local candidate = {id=e.id, ped=e.ped, point=p}
-                                    eligible[e.ped] = candidate
-                                    if q < bestSq then bestSq, best = q, candidate end
+                local lx,ly,lz=getCharCoordinates(PLAYER_PED)
+                local entries=NIO.PlayerCache.getStreamed(S.refreshCandidates or S.request or false)
+                S.refreshCandidates=false
+                for _,e in ipairs(entries) do
+                    if not S.hiddenTags[e.id] and doesCharExist(e.ped) and sampIsPlayerConnected(e.id) then
+                        local inCar=isCharInAnyCar(e.ped)
+                        if inCar or isCharOnScreen(e.ped) then
+                            local x,y,z=getCharCoordinates(e.ped)
+                            local dx,dy,dz=x-ax,y-ay,z+1.05-az
+                            local ux,uy,uz=x-lx,y-ly,z-lz
+                            if dx*dx+dy*dy+dz*dz<=S.range*S.range*0.7225 and ux*ux+uy*uy+uz*uz<=S.range*S.range*0.7225 then
+                                local px,py
+                                -- Seated peds can fail the model visibility test while their tag is visible.
+                                -- Test elevated tag positions, retaining world obstruction checks.
+                                local samples=inCar and 3 or 1
+                                for sample=1,samples do
+                                    local h=1.05+(sample-1)*0.25
+                                    local sx,sy=convert3DCoordsToScreen(x,y,z+h)
+                                    if sx and sy and sx>=0 and sx<=d.x and sy>=0 and sy<=d.y and
+                                        ((sx-cx)^2+(sy-cy)^2<=ringR*ringR) and
+                                        isLineOfSightClear(ax,ay,az,x,y,z+h,true,false,false,true,true,false,false) then
+                                        px,py=sx,sy break
+                                    end
+                                end
+                                if px and py then
+                                    local found,id=sampGetPlayerIdByCharHandle(e.ped)
+                                    if found and id==e.id then
+                                        local nick=sampGetPlayerNickname(id)
+                                        if type(nick)=='string' and nick~='' then
+                                            local priority=0
+                                            if inCar then
+                                                local ok,car=pcall(storeCarCharIsInNoSave,e.ped)
+                                                if ok and car and car~=0 and car~=-1 and doesVehicleExist(car) then
+                                                    local valid,driver=pcall(getDriverOfCar,car)
+                                                    if valid and driver==e.ped then priority=1 end
+                                                end
+                                            end
+                                            local q=(px-cx)^2+(py-cy)^2
+                                            local p=imgui.ImVec2(px,py)
+                                            dl:AddLine(center,p,color(1,1,1,0.38*a),1)
+                                            if priority>bestPriority or (priority==bestPriority and q<bestSq) then
+                                                bestPriority,bestSq,best=priority,q,{id=id,nick=nick,ped=e.ped,point=p}
+                                            end
+                                        end
+                                    end
                                 end
                             end
                         end
                     end
-                end
-                if best then
-                    local vehicle = targetGetVehicleForPed(best.ped)
-                    if vehicle then
-                        local ok, driver = pcall(getDriverOfCar, vehicle)
-                        if ok and eligible[driver] then best = eligible[driver] end
-                    end
-                    best.nick = sampGetPlayerNickname(best.id)
                 end
             end
             S.candidate=best
@@ -4351,50 +2335,40 @@ do
                 if best then S.locked={id=best.id,nick=best.nick} S.active=false S.untilTime=getGameTimer()+850 end
             end
         end
-        if a>0.01 then
-            local phase=getGameTimer()/2500
-            local segments=math.max(96,math.min(240,math.ceil(ringR*0.85)))
-            local cache=ringCache
-            if cache.count~=segments then
-                for i=0,segments do
-                    local t=i*math.pi*2/segments
-                    cache.cos[i],cache.sin[i]=math.cos(t),math.sin(t)
-                end
-                cache.count=segments
-            end
-            local points=cache.points
-            for i=0,segments do
-                points[i]=imgui.ImVec2(cx+ringR*cache.cos[i],cy+ringR*cache.sin[i])
-            end
-            for i=0,segments-1 do
-                cache.red[i],cache.green[i],cache.blue[i]=rgbSample((i+0.5)/segments+phase)
-            end
-            for _,layer in ipairs(ringLayers) do
-                local opacity=a*layer[2]
-                for i=0,segments-1 do
-                    dl:AddLine(points[i],points[i+1],color(cache.red[i],cache.green[i],cache.blue[i],opacity),layer[1])
-                end
-            end
+        if a>0.01 and S.drawRim then
+            S.drawRim(dl,cx,cy,ringR,a)
         end
         local function outlined(x,y,text,col,opacity)
-            local shadow=color(0,0,0,0.85*opacity)
+            x,y=math.floor(x+0.5),math.floor(y+0.5)
+            local shadow=color(0,0,0,opacity)
             for _,o in ipairs(shadowOffsets) do
                 dl:AddText(imgui.ImVec2(x+o[1],y+o[2]),shadow,text)
             end
             dl:AddText(imgui.ImVec2(x,y),col,text)
         end
-        if S.locked and not S.getId() then S.locked=nil S.untilTime=0 end
+        if S.active and best then
+            local font=NIO_THEME.fonts.scanner_name
+            if font then imgui.PushFont(font) end
+            local text=NIO_THEME.fit_text(nioUiUtf8(best.nick)..' ['..best.id..']',math.max(40,ringR*1.65))
+            local size=imgui.CalcTextSize(text)
+            outlined(cx-size.x/2,cy-size.y/2,text,color(1,1,1,a),a)
+            if font then imgui.PopFont() end
+        end
         S.panelAlpha=approach(S.panelAlpha or 0,(S.locked and not S.active) and 1 or 0,15)
         if S.locked and not S.active then
             local pa=S.panelAlpha
             local left=S.config.panelLeft==true
             local x,y=d.x*(left and 0.06 or 0.73)+(left and -1 or 1)*12*(1-pa),d.y*0.38
-            local function label(text,col)
+            local function label(text,col,font)
+                if font then imgui.PushFont(font) end
                 text=NIO_THEME.fit_text(text,math.max(40,d.x-x-12))
                 outlined(x,y,text,col,pa)
                 y=y+imgui.GetFontSize()+5
+                if font then imgui.PopFont() end
             end
-            label(nioUiUtf8(S.locked.nick)..' ['..S.locked.id..']',color(0.8,1,0.35,pa))
+            label(nioUiUtf8(S.locked.nick)..' ['..S.locked.id..']',color(0.8,1,0.35,pa),NIO_THEME.fonts.scanner_name)
+            local commandFont=NIO_THEME.fonts.scanner_command
+            if commandFont then imgui.PushFont(commandFont) end
             for _,b in ipairs(S.config.binds) do label(S.keyName(b.key)..' - '..nioUiUtf8(b.name),color(1,1,1,pa)) end
             for _, entry in ipairs(NIO.FastWanted.entries('scanner')) do
                 local key = tonumber(entry.key)
@@ -4403,6 +2377,7 @@ do
                 end
             end
             label(S.keyName(S.lockKey)..' - '..u8('Открепить'),color(1,1,1,pa))
+            if commandFont then imgui.PopFont() end
         end
         local confirmed=getGameTimer()<S.untilTime
         if S.active or confirmed then
@@ -4642,8 +2617,8 @@ function renderTargetIndicator() targetHudUpdate() end local config_dir = worked
 accent_enable = false, auto_accept_docs = true, auto_uninvite = false, piemenu = true, crosshair = true, scoreboard = true, mobile_fastmenu_button = true, }, binds = { mainmenu = '[113]', fastmenu = '[69]', leader_fastmenu = '[71]', action = '[13]',
 }, features = { auto_update_members = true, aflip_domkrat = true, auto_mask = true, auto_clicker = false, auto_find_game = true, auto_input_ticket = true, auto_clicker_step3 = false, auto_doklad_post = false, }, target_style = { mode = 'rgb', color = {0.00, 0.66, 1.00},
 rgb_speed = 0.055, glow = 1.00 }, chase_hud = { enabled = true, x = -1, y = -1, width = 320 }, ui = { auto_dpi = false, dpi = 1.0, theme = 4, transparent = 75, moonmonet_color = 40703, message_color = 40703 }, mj = { auto_time = true, anti_screpki =
-true, auto_doklad_damage = true, auto_change_code_siren = true, show_grp_info = false, auto_bodycamera = false, auto_gotome = false, auto_take = false, auto_pursuit = false, offer_manager = false, auto_update_wanteds = false, auto_doklad_patrool = false, auto_doklad_arrest = false }, md = {
-auto_doklad_damage = true, }, mh = { show_grp_info = false, price = { ant = 50000, recept = 100000, heal = 100000, heal_vc = 1000, healactor = 800000, healactor_vc = 1000, healbad = 400000, medosm = 800000, mticket = 400000, med7 = 50000, med14 =
+true, auto_change_code_siren = true, show_grp_info = false, auto_bodycamera = false, auto_gotome = false, auto_take = false, auto_pursuit = false, offer_manager = false, auto_update_wanteds = false, auto_doklad_patrool = false, auto_doklad_arrest = false }, md = {
+}, mh = { show_grp_info = false, price = { ant = 50000, recept = 100000, heal = 100000, heal_vc = 1000, healactor = 800000, healactor_vc = 1000, healbad = 400000, medosm = 800000, mticket = 400000, med7 = 50000, med14 =
 100000, med30 = 150000, med60 = 200000, }, heal_in_chat = { enable = true, auto_heal = false }, }, smi = { show_grp_info = false, ads_buttons = true, notify_new_ads = true, auto_select_first_ad = false, }, lc = { price = { avto1 = 200000, avto2 =
 360000, avto3 = 410000, moto1 = 300000, moto2 = 350000, moto3 = 450000, fish1 = 500000, fish2 = 550000, fish3 = 590000, swim1 = 500000, swim2 = 550000, swim3 = 590000, gun1 = 1000000, gun2 = 1090000, gun3 = 1150000, hunt1 = 1000000, hunt2 = 1100000,
 hunt3 = 1190000, klad1 = 1100000, klad2 = 1200000, klad3 = 1250000, taxi1 = 800000, taxi2 = 1150000, taxi3 = 1250000, mexa1 = 800000, mexa2 = 1150000, mexa3 = 1250000, fly1 = 1200000, fly2 = 1200000, fly3 = 1200000, train1 = 500000 },
@@ -6464,8 +4439,13 @@ while getGameTimer() - lock_started < 120 do wait(0) end while true do local key
 not keys_held then break end wait(0) end binderSpamActive[oneshot_lock_key] = nil end) binderHotkeyContext = binderCopyKeys(keys) local arg = tostring(command.arg or '') if arg == '' then sampProcessChatInput('/' .. command.cmd) binderHotkeyContext =
 nil return end if arg == '{id}' then local target_id = getCombatTargetId() if not target_id then sampAddChatMessage('[Anti-Farm Helper] {FFFFFF}Наведитесь на игрока - Target ID не найден.', 0xFF5345) binderHotkeyContext = nil return end
 sampProcessChatInput('/' .. command.cmd .. ' ' .. tostring(target_id)) binderHotkeyContext = nil return end sampAddChatMessage('[Anti-Farm Helper] {FFFFFF}Для команды /' .. command.cmd .. ' нужны аргументы.', 0xFFFFAA) binderHotkeyContext = nil end)
-print('Создан хоткей для команды /' .. command.cmd .. ' на клавишу ' .. getNameKeysFrom(bind)) sampAddChatMessage('[Anti-Farm Helper] {FFFFFF}Создан хоткей для команды ' .. message_color_hex .. '/' .. command.cmd .. ' {FFFFFF}на клавишу ' ..
-message_color_hex .. getNameKeysFrom(bind), message_color) end addEventHandler('onWindowMessage', function(msg, key, lparam) if msg == 641 or msg == 642 or lparam == -1073741809 then hotkey.ActiveKeys = {} end if msg == 0x0005 then hotkey.ActiveKeys
+print('Создан хоткей для команды /' .. command.cmd .. ' на клавишу ' .. getNameKeysFrom(bind))
+local cmd = tostring(command.cmd)
+if cmd ~= '55' and cmd ~= '66' then
+    sampAddChatMessage('[Anti-Farm Helper] {FFFFFF}Создан хоткей для команды ' .. message_color_hex .. '/' .. command.cmd .. ' {FFFFFF}на клавишу ' ..
+        message_color_hex .. getNameKeysFrom(bind), message_color)
+end
+end addEventHandler('onWindowMessage', function(msg, key, lparam) if msg == 641 or msg == 642 or lparam == -1073741809 then hotkey.ActiveKeys = {} end if msg == 0x0005 then hotkey.ActiveKeys
 = {} end end) end
 --============================================================================================
 -- [17 ИГРОВОЕ СНАРЯЖЕНИЕ, ТАЙМЕРЫ И MAIN LOOP]
@@ -6580,11 +4560,83 @@ function TRAKSA_TIMER.onMessage(text)
     end
 end
 end
-NIO.chatFilter = require('lib.afh_chat_filter')
-NIO.chatFilter.init(settings.general, {
-    save = save_settings, imgui = imgui, utf8 = nioUiUtf8, string = ffi.string,
-    normalize = NIO.Notify.cleanPhrase, lower = NIO.Notify.lower
-})
+do
+-- Optional modules are loaded by Anti-Farm, in its Lua state.
+local addonSpecs = {
+    reminder = { modules = {'lib.afh_reminder', 'lib.afh_reminder_ui'},
+        description = 'Напоминалка показывает расписание событий, время до их начала и таймеры. Панель можно перемещать мышью при открытом меню.' },
+    fast_map = { modules = {'lib.afh_game_map', 'lib.afh_fast_map'},
+        description = 'Fast Map открывает увеличенную карту по настроенной клавише. Поддерживает маршрут к игровой GPS-метке и слои карты Сан-Андреаса и Вайс-Сити.' },
+    chat_filter = { modules = {'lib.afh_chat_filter'},
+        description = 'Chat Cliner скрывает рекламные сообщения по выбранным категориям и позволяет добавлять собственные правила.' }
+}
+local addonDirectory = worked_dir .. '/afh-addons'
+local function addonPath(id) return addonDirectory .. '/' .. id .. '.lua' end
+local function addonIdentity(source, id)
+    return type(source) == 'string' and source:match('^%-%- AFH addon ([%w_]+)[\r\n]') == id
+        and source:match('%-%- AFH addon complete%s*$') ~= nil
+end
+AFH_ADDONS = {}
+
+function AFH_ADDONS.load(id)
+    local spec = addonSpecs[id]
+    if not spec then return false end
+    local path = addonPath(id)
+    if not doesFileExist(path) then return false end
+    local ok, err = pcall(function()
+        local file = assert(io.open(path, 'rb'))
+        local source = file:read(4 * 1024 * 1024 + 1)
+        file:close()
+        assert(source and #source <= 4 * 1024 * 1024 and addonIdentity(source, id), 'invalid addon')
+        local modules = assert(loadstring(source, '@' .. path))()
+        assert(type(modules) == 'table', 'invalid addon module table')
+        for _, name in ipairs(spec.modules) do
+            assert(type(modules[name]) == 'function', 'missing module ' .. name)
+        end
+        for _, name in ipairs(spec.modules) do
+            package.loaded[name] = nil
+            package.preload[name] = modules[name]
+        end
+    end)
+    if not ok then
+        print('[Anti-Farm Helper] Addon ' .. id .. ': ' .. tostring(err))
+        return false
+    end
+    return true
+end
+
+function AFH_ADDONS.draw(id)
+    imgui.TextWrapped('%s', nioUiUtf8(addonSpecs[id].description))
+    local status, busy, pending = AFH_UPDATER.addonState(id)
+    if status then imgui.TextWrapped('%s', nioUiUtf8(status)) end
+    if not busy and not pending then
+        local label = doesFileExist(addonPath(id)) and 'Скачать заново' or 'Скачать скрипт'
+        if AFH_UI.Components.Button(nioUiUtf8(label) .. '##AFH_ADDON_' .. id) then
+            AFH_UPDATER.downloadAddon(id)
+        end
+    end
+end
+function AFH_ADDONS.isKnown(id)
+    return addonSpecs[id] ~= nil
+end
+
+function AFH_ADDONS.save(id, source)
+    assert(addonSpecs[id] and addonIdentity(source, id), 'Неверный файл дополнения.')
+    assert(loadstring(source, '@' .. addonPath(id)))
+    if not doesDirectoryExist(addonDirectory) then createDirectory(addonDirectory) end
+    local ok, err = require('lib.afh_config_io').write(addonPath(id), source)
+    if not ok then error('Не удалось сохранить дополнение: ' .. tostring(err), 0) end
+end
+function NIO.initChatFilter()
+    if not AFH_ADDONS.load('chat_filter') then return end
+    local filter = require('lib.afh_chat_filter')
+    filter.init(settings.general, {
+        save = save_settings, imgui = imgui, utf8 = nioUiUtf8, string = ffi.string,
+        normalize = NIO.Notify.cleanPhrase, lower = NIO.Notify.lower
+    })
+    NIO.chatFilter = filter
+end
+end
 
 NIO.Thefts = {rows = {}, queued = false, pending = false, status = 'Список ещё не загружен', retry_at = 0}
 function NIO.Thefts.queue()
@@ -6732,6 +4784,7 @@ end
 
 
 function NIO.initFastMap()
+    if not AFH_ADDONS.load('fast_map') then return end
     local map = require('lib.afh_fast_map')
     map.init({
         spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end,
@@ -6751,12 +4804,14 @@ function NIO.initFastMap()
     NIO.fastMap = map
 end
 function NIO.initReminder()
+    if not AFH_ADDONS.load('reminder') then return end
     local reminder = require('lib.afh_reminder')
     local ui = require('lib.afh_reminder_ui')
     local host = {
         utf8 = nioUiUtf8,
         spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end,
         chat = function(text, color) sampAddChatMessage(text, color or -1) end,
+        menuOpen = function() return MODULE.Main.Window[0] end,
         obrez = OBREZ_TIMER,
         traksa = TRAKSA_TIMER,
         openTab = function()
@@ -6773,18 +4828,26 @@ function NIO.RP.bodycamReady()
     return afhIsLocalPlayerSpawnedSafe() and doesCharExist(PLAYER_PED) and not isCharDead(PLAYER_PED)
 end
 function main() while not isSampLoaded() or not
-isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() NIO.initReminder() NIO.initFastMap() if settings.general.fraction_mode == '' then repeat wait(0) until
+isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter}) do
+    local ok, err = pcall(initAddon)
+    if not ok then print('[Anti-Farm Helper] Addon startup: ' .. tostring(err)) end
+end if settings.general.fraction_mode == '' then repeat wait(0) until
 afhIsLocalPlayerSpawnedSafe() NIO_ANIM.open(MODULE.Initial.Window, 'window:Initial') return end initialize_commands() initialize_vehicles() initialize_weapon() if hotkey_ok then loadHotkeys() end if IS_MOBILE then render_buttons() end if not
 afhIsLocalPlayerSpawnedSafe() then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Для завершения загрузки хелпера войдите на сервер.', message_color) repeat wait(0) until afhIsLocalPlayerSpawnedSafe() end if jit.arch == 'arm' and memory_ok and
 MONET_GTASA_BASE then
 -- monetloader x32 fpsunlock by @bymaga0
 memory.setint8(MONET_GTASA_BASE + 0x5E49EE, 0x00, true) memory.setint8(MONET_GTASA_BASE + 0x5E49EE + 1, 0xBF, true) end sampAddChatMessage('[Anti-Farm Helper] {ffffff}Загрузка хелпера успешно завершена!', message_color) show_notify('info',
-'Anti-Farm Helper', "Загрузка хелпера успешно завершена!", 3000) print('Полная загрузка хелпера успешно завершена!') print('[Anti-Farm Helper] Target/FastPull/UK/AK: loaded | V48 Smart Target + Notify Center + Safe Binder') local keyMessage = (
+'Anti-Farm Helper', "Загрузка хелпера успешно завершена!", 3000) print('Полная загрузка хелпера успешно завершена!')
+    print('[Anti-Farm Helper] Target/FastPull/UK/AK: loaded | V48 Smart Target + Notify Center + Safe Binder') local keyMessage = (
 hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или ') sampAddChatMessage('[Anti-Farm Helper] {ffffff}Для открытия меню хелпера ' .. (keyMessage or '') ..
-'введите команду ' .. message_color_hex .. '/helper', message_color) if IS_MOBILE and modules.player.data.nick ~= '' then CHECK_ID = true sampSendChat('/id ' .. modules.player.data.nick) end while true do wait(0) if isKeyJustPressed(0x7B) then
+'введите команду ' .. message_color_hex .. '/helper', message_color) if IS_MOBILE and modules.player.data.nick ~= '' then CHECK_ID = true sampSendChat('/id ' .. modules.player.data.nick) end
+    AFH_UPDATER.check('', true)
+    while true do wait(0)
+    AFH_UPDATER.tick()
+    if isKeyJustPressed(0x7B) then
 -- F12
 if NIO.RP.cancelAll() then pcall(function() MODULE.Binder.state.isPause = false if MODULE.CommandPause and MODULE.CommandPause.Window and MODULE.CommandPause.Window[0] then NIO_ANIM.close(MODULE.CommandPause.Window, 'window:CommandPause') end end)
-sampAddChatMessage('[Anti-Farm Helper] {ffffff}Текущие RP-отыгровки остановлены клавишей F12.', message_color) end end OBREZ_TIMER.tick() TRAKSA_TIMER.tick() NIO.reminder.tick() NIO.fastMap.tick() NIO.Thefts.tick() NIO.Scanner.executeCommand = NIO.Scanner.executeCommand or function(cmd,id) for _,v in ipairs(modules.commands.data.commands.my) do if v.cmd==cmd and v.enable and v.arg=='{id}' then NIO.Command.process('/'..cmd..' '..id) return end end end NIO.Scanner.tick() updateTarget() NIO.FastWanted.tickTargetAI() renderTargetIndicator() renderChaseHud() if type(renderNIOToast) == 'function' then
+sampAddChatMessage('[Anti-Farm Helper] {ffffff}Текущие RP-отыгровки остановлены клавишей F12.', message_color) end end OBREZ_TIMER.tick() TRAKSA_TIMER.tick() if NIO.reminder then NIO.reminder.tick() end if NIO.fastMap then NIO.fastMap.tick() end NIO.Thefts.tick() NIO.Scanner.executeCommand = NIO.Scanner.executeCommand or function(cmd,id) for _,v in ipairs(modules.commands.data.commands.my) do if v.cmd==cmd and v.enable and v.arg=='{id}' then NIO.Command.process('/'..cmd..' '..id) return end end end NIO.Scanner.tick() updateTarget() NIO.FastWanted.tickTargetAI() renderTargetIndicator() renderChaseHud() if type(renderNIOToast) == 'function' then
 renderNIOToast() end local auto_feature_now = os.clock() if auto_feature_now >= AUTO_FEATURE_STATE.flip_next_check then AUTO_FEATURE_STATE.flip_next_check = auto_feature_now + 0.10 auto_flip_domkrat_tick(auto_feature_now) end
 local police_mode = isMode('police') or isMode('fbi')
 if police_mode and settings.mj.auto_bodycamera and not SMART_AUTO.bodycam_active and not NIO.RP.isBusy() and getGameTimer() - NIO.RP.last_chat_send >= 930 then
@@ -8060,8 +6123,7 @@ weapon, message_color) print('[TakeDamage] ID ' .. playerId .. " | Damage " .. d
 tonumber(playerId) ~= 0 and weapon then local weapon_name = get_name_weapon(weapon) if weapon_name then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Игрок ' .. sampGetPlayerNickname(playerId) .. '[' .. playerId .. '] напал на вас используя ' ..
 weapon_name .. '['.. weapon .. ']!', message_color) if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then if ((MODULE.Patrool.Window[0]) and (MODULE.Patrool.ComboCode[0] ~= 1)) then sampAddChatMessage(
 '[Anti-Farm Helper | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color) MODULE.Patrool.ComboCode[0] = 1 MODULE.Patrool.code = 'CODE 0' end if ((MODULE.Post.Window[0]) and (MODULE.Post.ComboCode[0] ~= 1)) then
-sampAddChatMessage('[Anti-Farm Helper | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color) MODULE.Post.ComboCode[0] = 1 MODULE.Post.code = 'CODE 0' end if ((isMode('police') or isMode('fbi')) and settings.mj.
-auto_doklad_damage) or (((isMode('army') or isMode('prison')) and settings.md.auto_doklad_damage)) then local attacker_nick = sampGetPlayerNickname(playerId) or ('ID ' .. tostring(playerId)) local started = NIO.RP.spawn('DamageReport:' .. tostring(playerId), function(rp_token) if not NIO.RP.isPlayerValid(playerId, attacker_nick) then return end MODULE.Binder.state.isActive = true if not NIO.RP.sendChat(rp_token, '/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL. ' .. (weapon ~= 0 and 'Нахожусь под огнём' or 'На меня напали') .. ' в районе ' .. MODULE.Binder.tag.get_area() .. ' (' .. MODULE.Binder.tag.get_square() .. '), состояние CODE 0!', 930) then return end if not NIO.RP.isPlayerValid(playerId, attacker_nick) then return end NIO.RP.sendChat(rp_token, '/rb Нападающий: ' .. attacker_nick .. '[' .. playerId .. '], он(-а) использует ' .. weapon_name .. '!', 2000) end, function() MODULE.Binder.state.isActive = false end) if not started then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Автоматический доклад о нападении не отправлен: выполняется другая RP-последовательность.', message_color) end end end end end end end function sampev.onSendGiveDamage(playerId, damage, weapon, bodypart) if MODULE.DEBUG then
+sampAddChatMessage('[Anti-Farm Helper | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color) MODULE.Post.ComboCode[0] = 1 MODULE.Post.code = 'CODE 0' end end end end end end function sampev.onSendGiveDamage(playerId, damage, weapon, bodypart) if MODULE.DEBUG then
 sampAddChatMessage('[GiveDamage] {ffffff}ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " .. weapon .. " | Body " .. bodypart, message_color) print('[GiveDamage] ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " .. weapon ..
 " | Body " .. bodypart) end end smartTimersSave = function() local payload = safe_encode_json(SMART_TIMERS) if not payload then return false end return require('lib.afh_config_io').save(SMART_TIMERS_PATH, payload) end smartTimersLoad = function() SMART_TIMERS = {} local file = io.open(SMART_TIMERS_PATH, 'r') if not file then return end local content = file:read('*a') file:close() if not content or content == '' then
 return end local ok, data = pcall(decodeJson, content) if ok and type(data) == 'table' then for _, timer in ipairs(data) do if type(timer) == 'table' then local expires_at = tonumber(timer.expires_at) local name = tostring(timer.name or '') if
@@ -8953,7 +7015,7 @@ NIO.ServerMessages.byMode = {
 }
 
 function sampev.onServerMessage(color, text)
-    local hide_ad = settings.general.hide_chat_ads ~= false and NIO.chatFilter.shouldHide(text, color)
+    local hide_ad = NIO.chatFilter and settings.general.hide_chat_ads ~= false and NIO.chatFilter.shouldHide(text, color)
     local clean_feature_text = clean_server_text(text)
     local stun_ok, stun_err = pcall(NIO.Stun.onMessage, clean_feature_text)
     if not stun_ok then print("[AFH Stun] event error: " .. tostring(stun_err)) end
@@ -9222,8 +7284,8 @@ targetContext.z_name = tostring(nick) end end end if MODULE.DEBUG then sampAddCh
             sampSendChat('/take ' .. tostring(take_id))
         end
     end
-end sampev.onSendClientJoin = function() SMART_AUTO.bodycam_active = false SMART_AUTO.arrest_report_queue = {} end sampev.onConnectionClosed = function() SMART_AUTO.
-bodycam_active = false SMART_AUTO.arrest_report_queue = {} end sampev.onConnectionRejected = function() SMART_AUTO.bodycam_active = false SMART_AUTO.arrest_report_queue = {} end sampev.onSendSpawn = function() SMART_AUTO.bodycam_active = false end sampev.onSendDeathNotification = function() SMART_AUTO.bodycam_active =
+end sampev.onSendClientJoin = function() SMART_AUTO.bodycam_active = false SMART_AUTO.arrest_report_queue = {} end sampev.onConnectionClosed = function() NIO.Scanner.clearSession() SMART_AUTO.
+bodycam_active = false SMART_AUTO.arrest_report_queue = {} end sampev.onConnectionRejected = function() NIO.Scanner.clearSession() SMART_AUTO.bodycam_active = false SMART_AUTO.arrest_report_queue = {} end sampev.onSendSpawn = function() SMART_AUTO.bodycam_active = false end sampev.onSendDeathNotification = function() SMART_AUTO.bodycam_active =
 false end NIO.Stats = NIO.Stats or {} function NIO.Stats.isStatsDialog(title) title = tostring(title or '') return title:find('Основная статистика', 1, true) ~= nil or title:find('Статистика игрока', 1, true) ~= nil end function NIO.Stats.cleanValue(
 value) if type(value) ~= 'string' then return nil end value = value:gsub('{%x%x%x%x%x%x}', ''):gsub('[\r\n]+', ' ') value = value:gsub('^%s+', ''):gsub('%s+$', '') return value ~= '' and value or nil end NIO.Stats.tags = { ['Полиция ЛС'] = 'ЛСПД', [
 'Полиция LS'] = 'ЛСПД', ['Полиция Лос-Сантоса'] = 'ЛСПД', ['LSPD'] = 'ЛСПД', ['Los Santos Police Department'] = 'ЛСПД', ['Полиция ЛВ'] = 'ЛВПД', ['Полиция LV'] = 'ЛВПД', ['Полиция Лас-Вентураса'] = 'ЛВПД', ['LVPD'] = 'ЛВПД', [
@@ -9571,6 +7633,8 @@ end
 NIO_THEME.body_font = MODULE.FONT
 NIO_THEME.fonts.button = merged(16,'Medium')
 NIO_THEME.fonts.title = merged(17,'SemiBold')
+NIO_THEME.fonts.scanner_name = make_font(23,'SemiBold')
+NIO_THEME.fonts.scanner_command = make_font(20,'Medium')
 TARGET_HUD.id_font = NIO_THEME.fonts.button
 TARGET_HUD.font, NIO_THEME.target_font_size = make_font(17,'SemiBold') NIO_THEME.fonts.notify, NIO_THEME.notify_font_size = merged(16 * NIO_THEME.notify_resolution_scale, "Medium") NIO_THEME.fonts.notify_title, NIO_THEME.notify_title_font_size = merged(17 * NIO_THEME.notify_resolution_scale, "SemiBold") do
 -- Notifications get their own larger Font Awesome merge; keep the global
@@ -9634,7 +7698,30 @@ imgui.OnFrame( function() return MODULE.Main.Window[0] end, function(player) img
 MODULE.Main._root_tab or 'home' local _main_target_w = math.min(imgui.GetIO().DisplaySize.x - 12, ((_main_root == 'home') and 590 or (_main_root == 'binder' and MODULE.Main._scanner_wide and 850 or 650)) * _main_dpi) local _main_target_h = ((_main_root == 'home') and 370 or 470) * _main_dpi MODULE.Main._window_anim_w = MODULE.Main._window_anim_w or
 _main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_target_h local _main_dt = math.max(0.001, tonumber(NIO_THEME._dt) or 0.016) MODULE.Main._window_anim_w = NIO_THEME.approach(MODULE.Main._window_anim_w, _main_target_w,
 16.0, _main_dt) MODULE.Main._window_anim_h = NIO_THEME.approach(MODULE.Main._window_anim_h, _main_target_h, 16.0, _main_dt) imgui.SetNextWindowSize(imgui.ImVec2(MODULE.Main._window_anim_w, MODULE.Main._window_anim_h), imgui.Cond.Always) AFH_UI.Components.Begin(
-'Anti-Farm Helper##main', MODULE.Main.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() if AFH_UI.Components.BeginTabBar(u8'Привет!') then if AFH_UI.Components.BeginTabItem(fa.HOUSE..u8' Главная') then MODULE.Main._root_tab = 'home' NIO.Stats.requestHome() NIO_SIMPLE_UI.
+'Anti-Farm Helper##main', MODULE.Main.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() do
+    local updater = _G.AFH_UPDATER
+    local version = updater and updater.availableVersion and updater.availableVersion()
+    if version and MODULE.Main._afh_update_seen ~= version then
+        MODULE.Main._afh_update_seen = version
+        imgui.OpenPopup(u8('Доступно обновление##afh_update_offer'))
+    end
+    imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Appearing, imgui.ImVec2(0.5, 0.5))
+    if AFH_UI.Components.BeginPopupModal(u8('Доступно обновление##afh_update_offer'), nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoCollapse) then
+        imgui.TextWrapped('%s', u8('Доступна новая версия Anti-Farm Helper: ' .. tostring(version or '')))
+        imgui.TextWrapped('%s', u8('Скачать и установить её сейчас?'))
+        if AFH_UI.Components.Button(u8('Скачать и установить'), imgui.ImVec2(220 * settings.ui.dpi, 28 * settings.ui.dpi)) then
+            if updater and updater.check and (not updater.canInstall or updater.canInstall()) then
+                updater.check('install')
+                imgui.CloseCurrentPopup()
+            end
+        end
+        imgui.SameLine()
+        if AFH_UI.Components.Button(u8('Позже'), imgui.ImVec2(100 * settings.ui.dpi, 28 * settings.ui.dpi)) then
+            imgui.CloseCurrentPopup()
+        end
+        AFH_UI.Components.EndPopup()
+    end
+end if AFH_UI.Components.BeginTabBar(u8'Привет!') then if AFH_UI.Components.BeginTabItem(fa.HOUSE..u8' Главная') then MODULE.Main._root_tab = 'home' NIO.Stats.requestHome() NIO_SIMPLE_UI.
 draw_tab_accent() local S = settings.ui.dpi or 1.0 if imgui.BeginChild('##nio_profile_compact', imgui.ImVec2(0, 0), false) then NIO_SIMPLE_UI.profile_header(nioSafeU8(modules.player.data.nick or '-')) NIO_SIMPLE_UI.profile_row(
 'name_surname', fa.USER, u8('Имя и фамилия'), nioSafeU8(modules.player.data.name_surname or '-'), function() modules.player.data.name_surname = translate(sampGetPlayerNickname(select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)))) imgui.StrCopy(MODULE.
 Main.input, nioSafeU8(modules.player.data.name_surname)) imgui.StrCopy(MODULE.Initial.input, nioSafeU8(modules.player.data.nick)) MODULE.Main._profile_popup = 'name_surname' end) local accent_display = u8('Отключено') if MODULE.Main.checkbox.
@@ -9882,16 +7969,16 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
     MODULE.Main._root_tab = 'extras'
     if AFH_UI.Components.BeginTabBar('##AFH_EXTRA_TABS') then
         if AFH_UI.Components.BeginTabItem(u8'Напоминалка', nil, openReminder and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
-            if NIO.reminderUI then NIO.reminderUI.drawTab() end
+            if NIO.reminderUI then NIO.reminderUI.drawTab() else AFH_ADDONS.draw('reminder') end
             imgui.EndTabItem()
         end
         if AFH_UI.Components.BeginTabItem(u8'Fast Map', nil, MODULE.Main.openFastMap and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
             MODULE.Main.openFastMap = false
-            if NIO.fastMap then NIO.fastMap.drawTab() end
+            if NIO.fastMap then NIO.fastMap.drawTab() else AFH_ADDONS.draw('fast_map') end
             imgui.EndTabItem()
         end
-        if AFH_UI.Components.BeginTabItem(u8'Очистка чата') then
-            NIO.chatFilter.draw()
+        if AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
+            if NIO.chatFilter then NIO.chatFilter.draw() else AFH_ADDONS.draw('chat_filter') end
             imgui.EndTabItem()
         end
         AFH_UI.Components.EndTabBar()
@@ -9987,8 +8074,7 @@ general, "auto_accept_docs" ) render_assist_item( "Пинг в чате @" .. MODULE.Bind
 , settings.general, "auto_uninvite" ) end function render_fractions_functions() if (isMode('police') or isMode('fbi')) then if AFH_UI.Components.BeginTabBar('FractinFunctions') then if AFH_UI.Components.BeginTabItem(fa.ROBOT .. u8' Личный помощник "Ассистент"') then if
 imgui.BeginChild('##mj_assist', imgui.ImVec2(0, 338 * settings.ui.dpi), true) then first_render_assist_gui() render_assist_item( "Пробив /time на обыск/розыск/арест", "Автоматически делает /time для скриншотов при важных действиях.", settings.mj,
 "auto_time" ) render_assist_item( "Смена CODE 3/4 от статуса мигалок т/с", "Автоматически меняет ситуационный код при управлении мигалками.", settings.mj, "auto_change_code_siren" ) render_assist_item( "Анти-взлом наручников скрепами",
-"Если игрок попытается взломать наруники скрепками, вы получите уведомление.\nТак-же скрипт попробует автоматически изьять скрепки у игрока, если вы рядом.", settings.mj, "anti_screpki" ) render_assist_item( "Доклад CODE 0 при нападении",
-"При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.", settings.mj, "auto_doklad_damage" ) render_assist_item( "Авто-доклады /patrool",
+"Если игрок попытается взломать наруники скрепками, вы получите уведомление.\nТак-же скрипт попробует автоматически изьять скрепки у игрока, если вы рядом.", settings.mj, "anti_screpki" ) render_assist_item( "Авто-доклады /patrool",
 "Автоматически отправляет доклад в рацию каждые 5 минут в патруле.\n(вы должны начать /patrool чтобы функция работала)", settings.mj, "auto_doklad_patrool", true ) render_assist_item( "Доклад после ареста игрока",
 "После завершения ареста автоматически отправляет доклад в рацию с именем арестованного.", settings.mj, "auto_doklad_arrest", true ) render_assist_item( "Обновление списка /wanteds", "Автоматически обновляет список /wanteds каждые 15 секунд.",
 settings.mj, "auto_update_wanteds", true ) render_assist_item( "Заполнение расследований", "Автоматически заполняет все данные в диалогах расследования убийств.", settings.mj, "auto_case_documentation", true ) render_assist_item(
@@ -10002,10 +8088,10 @@ settings.mj, "auto_update_wanteds", true ) render_assist_item( "Заполнение рассл
 smart_uk.data)))) imgui.Text(u8('Открыть: /sum [ID]')) imgui.Text(u8('Выдать: /sum ID LEVEL CODE')) imgui.EndChild() end imgui.EndTabItem() end if AFH_UI.Components.BeginTabItem(u8('Система умных штрафов')) then if imgui.BeginChild('##smart_manual_ticket', imgui
 .ImVec2(0, 338 * settings.ui.dpi), true) then imgui.Text(u8('Настройте статьи АК и суммы штрафов для умных штрафов.')) imgui.Text(u8('Статей: ' .. tostring(countSmartItems(modules.smart_ak.data)))) imgui.Text(u8('Открыть: /ticket [ID]')) imgui.
 Text(u8('Выдать: /ticket ID AMOUNT CODE')) imgui.EndChild() end imgui.EndTabItem() end AFH_UI.Components.EndTabBar() end elseif isMode('army') then if imgui.BeginChild('##army_assist', imgui.ImVec2(0, 367 * settings.ui.dpi), true) then first_render_assist_gui()
-render_assist_item( "Доклад CODE 0 при нападении", "При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.", settings.md, "auto_doklad_damage" ) render_assist_item( "Авто-доклад при патруле територии",
+render_assist_item( "Авто-доклад при патруле територии",
 "При системном патрулировании территории с оружием в руках, делает доклады /r.\n(вы должны начать патрулирование территории, чтобы функция работала)", settings.md, "auto_doklad_patrool", true ) imgui.Separator() imgui.EndChild() end elseif isMode(
 'prison') then if AFH_UI.Components.BeginTabBar('FractinFunctions') then if AFH_UI.Components.BeginTabItem(fa.ROBOT .. u8' Личный помощник "Ассистент"') then if imgui.BeginChild('##assist', imgui.ImVec2(0, 338 * settings.ui.dpi), true) then first_render_assist_gui()
-render_assist_item( "Доклад CODE 0 при нападении", "При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.", settings.md, "auto_doklad_damage" ) render_assist_item( "Авто-доклад при патруле територии",
+render_assist_item( "Авто-доклад при патруле територии",
 "При системном патрулировании территории с оружием в руках, делает доклады /r.\n(вы должны начать патрулирование территории, чтобы функция работала)", settings.md, "auto_doklad_patrool", true ) imgui.Separator() imgui.EndChild() end imgui.EndTabItem(
 ) end if AFH_UI.Components.BeginTabItem(fa.STAR .. u8' Система умного продления срока') then renderSmartGUI( 'Система умного продления срока', fa.TICKET, '/SmartRPTP/' .. getServerNumber() .. '/SmartRPTP.json', 'системы умного срока', modules.smart_rptp.data,
 function() save_module("smart_rptp") end, 'Использование: /pum [ID игрока]', modules.smart_rptp.path, 'smart_rptp', 'умный срок' ) imgui.EndTabItem() end AFH_UI.Components.EndTabBar() end elseif isMode('smi') then if AFH_UI.Components.BeginTabBar('FractinFunctions') then if
@@ -11566,6 +9652,22 @@ function NIOPie.circle_points(key, cx, cy, radius, count, phase, solid_color, li
     end
     return points
 end
+-- Scanner uses the original PieMenu closed ribbon, with its own point cache.
+-- Draw calls are synchronous; restore PieMenu scale before returning.
+function NIO.Scanner.drawRim(dl, cx, cy, radius, alpha)
+    local count = 224
+    local scale = radius / 300.0
+    local points = NIOPie.circle_points('scanner_rim_points', cx, cy, radius, count, NIO_THEME.phase(), nil, 0)
+    local previous_scale = NIOPie.draw_scale
+    NIOPie.draw_scale = scale
+    local ok, err = pcall(NIOPie.rim, dl, points, count, NIOPie.visual.ring_width * scale,
+        NIO_THEME.glow() * NIOPie.visual.glow, alpha)
+    NIOPie.draw_scale = previous_scale
+    if not ok and NIO.Scanner.lastRimError ~= tostring(err) then
+        NIO.Scanner.lastRimError = tostring(err)
+        print('[AFH Scanner] Rim draw error: ' .. tostring(err))
+    end
+end
 function NIOPie.sector_sample(angle, layout)
     local move, fade, light = 0, 0, 0
     local half = layout.step * 0.5
@@ -12079,3 +10181,4 @@ consumeWindowMessage(true, false) send_editor_ad() end end end end
 --============================================================================================
 function onScriptTerminate(script, game_quit) if script == thisScript() then NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end if script == thisScript() and not game_quit and not reload_script then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!', message_color) if not IS_MOBILE then
 sampAddChatMessage('[Anti-Farm Helper] {ffffff}Используйте ' .. message_color_hex .. 'CTRL {ffffff}+ ' .. message_color_hex .. 'R {ffffff}чтобы перезапустить хелпер.', message_color) end end end
+-- AFH file complete

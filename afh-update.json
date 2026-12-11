@@ -1,6 +1,20 @@
 {
-  "version": "1.5.15",
+  "version": "1.5.17",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "8a987c9c85ef884cd4e55e705a54155d7df95e49783f508cb285936779ac1185",
-  "changelog": "Обновлятор перенесён в hhwk/Anti-Farm. Команды /pnv и /irv удалены."
+  "sha256": "60552b4df3ebce1b327ff49786e42324bb9708eaa040d3e00ef55fd38fb9fb33",
+  "changelog": "Предложение обновления в F2 и отдельная установка дополнительных функций.",
+  "addons": {
+    "chat_filter": {
+      "api": 1,
+      "sha256": "46364da93a4fc59d789f5e74a9d7eb1a9e85e125a31f054ba04e5622c684a4e8"
+    },
+    "reminder": {
+      "api": 1,
+      "sha256": "4450ad56ad20a7003278cf9e1545c30c33d25a35d7fbb7b3ccec2e27b39e1e21"
+    },
+    "fast_map": {
+      "api": 1,
+      "sha256": "70500b61179672e6ac0b924bd59be2991078a6ca70abd0ba01bd9b01e41f82ec"
+    }
+  }
 }
