@@ -1,0 +1,6 @@
+{
+  "version": "1.5.15",
+  "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
+  "sha256": "8a987c9c85ef884cd4e55e705a54155d7df95e49783f508cb285936779ac1185",
+  "changelog": "Обновлятор перенесён в hhwk/Anti-Farm. Команды /pnv и /irv удалены."
+}
