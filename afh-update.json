@@ -1,8 +1,8 @@
 {
-  "version": "1.5.17",
+  "version": "1.5.18",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "60552b4df3ebce1b327ff49786e42324bb9708eaa040d3e00ef55fd38fb9fb33",
-  "changelog": "Предложение обновления в F2 и отдельная установка дополнительных функций.",
+  "sha256": "989943509d611999a3c0f093e819521e50de15c88c0bfc63e46e10f6ac06b4d5",
+  "changelog": "Исправлено залипание подсветки в /sum, /tsm и других меню. Обновлены ScoreBoard и блики на стекле. В биндере доступны горячие клавиши для команд с аргументами.",
   "addons": {
     "chat_filter": {
       "api": 1,
