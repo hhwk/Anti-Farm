@@ -1,8 +1,8 @@
 {
-  "version": "1.5.18",
+  "version": "1.7.3",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "989943509d611999a3c0f093e819521e50de15c88c0bfc63e46e10f6ac06b4d5",
-  "changelog": "Исправлено залипание подсветки в /sum, /tsm и других меню. Обновлены ScoreBoard и блики на стекле. В биндере доступны горячие клавиши для команд с аргументами.",
+  "sha256": "25ee80b147a08dfcc43d37d6070cdf3d95f1f488e4c0e1061149ff8aecef4311",
+  "changelog": "Исправлены цвета PieMenu. Stun Timer убирает таймер игрока, которого вы потащили за собой. Также доступны обновлённый биндер, профили ПД и ФБР, избранные статьи и приоритет водителя в Scanner.",
   "addons": {
     "chat_filter": {
       "api": 1,
