@@ -1,20 +1,28 @@
 {
-  "version": "1.7.3",
+  "version": "1.8.0",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "25ee80b147a08dfcc43d37d6070cdf3d95f1f488e4c0e1061149ff8aecef4311",
-  "changelog": "Исправлены цвета PieMenu. Stun Timer убирает таймер игрока, которого вы потащили за собой. Также доступны обновлённый биндер, профили ПД и ФБР, избранные статьи и приоритет водителя в Scanner.",
+  "sha256": "c110ec8564e9a2f46c473567b6d2fde9a073dbd3112cc76db2c9384201f147da",
+  "changelog": "В Reminder можно создать напоминание по имени и времени. Оно сохранится после выхода из игры.\nУстановленные дополнения можно обновить вместе с ядром или отдельно от него.\nДобавлена команда /quikgun для PieMenu и звуковой модуль Ultimate Genrl.",
   "addons": {
     "chat_filter": {
       "api": 1,
-      "sha256": "46364da93a4fc59d789f5e74a9d7eb1a9e85e125a31f054ba04e5622c684a4e8"
+      "sha256": "46364da93a4fc59d789f5e74a9d7eb1a9e85e125a31f054ba04e5622c684a4e8",
+      "version": "1.0.0"
     },
     "reminder": {
       "api": 1,
-      "sha256": "4450ad56ad20a7003278cf9e1545c30c33d25a35d7fbb7b3ccec2e27b39e1e21"
+      "sha256": "e1a829c37636ee7adbf115c057910d7b5200a25d2cc4afedfc1edad0db80e3ba",
+      "version": "1.1.0"
     },
     "fast_map": {
       "api": 1,
-      "sha256": "70500b61179672e6ac0b924bd59be2991078a6ca70abd0ba01bd9b01e41f82ec"
+      "sha256": "4a6697c15706e3f4b4d55ef796b82164a686f255407768fcd42b8ed4be924e0a",
+      "version": "1.1.0"
+    },
+    "ultimate_genrl": {
+      "api": 1,
+      "version": "1.1.0",
+      "sha256": "e40f089ace755ac163ae292afc41a9e1c27c14d4a577137a3b2cc59dda212737"
     }
   }
 }

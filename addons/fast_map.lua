@@ -1,4 +1,5 @@
 -- AFH addon fast_map
+-- AFH_ADDON_VERSION: 1.1.0
 return {
     ["lib.afh_game_map"] = function(...)
 -- Build the overlay from the radar TXDs selected by the running ModLoader session.
@@ -1416,18 +1417,6 @@ function R.drawTab()
         end
         if imgui.IsItemHovered() then
             AFH_UI.Components.SetTooltip(mapUtf8("Показывать карту по центру экрана.\nИначе она находится в левом нижнем углу."))
-        end
-        
-        imgui.Spacing()
-        
-        -- Hide Messages option
-        local hideMessagesBool = imgui.new.bool(config.settings.hideMessages)
-        if AFH_UI.Components.Checkbox(mapUtf8("Скрыть сообщения в чате"), hideMessagesBool) then
-            config.settings.hideMessages = hideMessagesBool[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Скрыть сообщения этого скрипта в чате."))
         end
         
         imgui.Spacing()

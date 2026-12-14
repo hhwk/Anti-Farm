@@ -77,6 +77,174 @@ package.preload['lib.afh_config_io'] = function()
 end
 
 -- END AFH EMBEDDED MODULES
+package.preload['lib.afh_quikgun'] = function()
+return function(host, say)
+    local events = require 'samp.events'
+    local names = require 'game.weapons'
+    local active
+    local function lower(s)
+        s = tostring(s or '')
+        if s:find('[\208\209][\128-\191]') then
+            local ok, decoded = pcall(function() return require('encoding').UTF8:decode(s, 'CP1251') end)
+            if ok and type(decoded) == 'string' then s = decoded end
+        end
+        return (s:gsub('{%x%x%x%x%x%x}', ''):gsub('{%x%x%x%x%x%x%x%x}', '')
+            :gsub('~[%w_]+~', ''):lower():gsub('[А-Я]', function(c) return string.char(c:byte()+32) end):gsub('Ё','ё'))
+    end
+    local function words(s)
+        return ' ' .. lower(s):gsub('м([4])', 'm%1'):gsub('[^%wа-яё]+', ' '):match('^%s*(.-)%s*$') .. ' '
+    end
+    local function has(s, parts)
+        for _, part in ipairs(parts) do if s:find(part, 1, true) then return true end end
+        return false
+    end
+    local variants = {
+        [22]={'colt45','colt 45'}, [23]={'silenced','sdpistol'}, [24]={'deagle','дигл','desert eagle'},
+        [25]={'дробовик'}, [26]={'sawnoff','sawed off','обрезы','обрез'},
+        [27]={'spas','combat shotgun'}, [28]={'uzi'}, [30]={'ak47','ак47','ак 47'},
+        [31]={'m 4','m4a1','эмка'}, [32]={'tec9'}, [33]={'rifle'}, [34]={'sniper','снайперка'}
+    }
+    local keys = {}
+    for id = 22, 34 do
+        local list = variants[id] or {}
+        list[#list+1] = names.get_name(id)
+        for _, name in ipairs(list) do keys[words(name)] = id end
+    end
+    local function isGold(name)
+        return words(name):find(' gold ', 1, true) ~= nil
+    end
+    local function identify(s)
+        local text, best, weapon = words(s), 0
+        for key, id in pairs(keys) do
+            if #key > best and text:find(key, 1, true) then best, weapon = #key, id end
+        end
+        return weapon
+    end
+    local function rows(style, text)
+        local out = {}
+        for line in (text:gsub('\r','') .. '\n'):gmatch('(.-)\n') do out[#out+1] = line end
+        if style == 5 then table.remove(out, 1) end
+        return out
+    end
+    local menuId, quantityId, timeout = 27852, 3011, 4500
+    local restricted = {'куп', 'прода', 'обмен', 'переда', 'выброс', 'цен', 'оплат', 'стоим',
+        'полож', 'сдать', 'пополн', 'пароль', 'password', 'авторизац'}
+    local function stop(message)
+        active = nil
+        if message then say(message) end
+    end
+
+    local function reply(id, button, row, input)
+        local ok, result = pcall(sampSendDialogResponse, id, button, row, input)
+        if not ok or result == false then
+            stop('Не удалось отправить ответ. Продолжите вручную.')
+            return nil
+        end
+        return false
+    end
+
+    local function chooseWeapon(request, text)
+        local list = rows(4, lower(text))
+        if not (list[1] or ''):match('^%s*%[!%]%s*инвентарь%s*%(оружие%)') then
+            return stop('Меню оружия изменилось. Продолжите вручную.')
+        end
+        local selected, stock = nil, 0
+        for n = 2, #list do
+            local line = list[n]
+            if line:match('^%s*%[!%]') then break end
+            local name, count = line:match('^%s*%[%d+%]%s*(.-)%s*%((%d+)%s*пт%.%)%s*$')
+            if name and not has(name, restricted) and identify(name) == request.weapon
+                and (request.weapon ~= 30 or request.gold == isGold(name)) then
+                local available = tonumber(count)
+                local sufficient = available >= request.amount
+                if (sufficient and (stock < request.amount or available < stock))
+                    or (stock < request.amount and available > stock) then
+                    selected, stock = n-1, available
+                end
+            end
+        end
+        if not selected then
+            local name = request.gold and 'AK-47 Gold' or names.get_name(request.weapon)
+            stop(name .. ' с патронами не найден в инвентаре.')
+            return reply(menuId, 0, 0, '')
+        end
+        if stock < request.amount then
+            say(('Доступно %d пт. Запрашиваю весь остаток.'):format(stock))
+            request.amount = stock
+        end
+        request.waitingForAmount, request.at = true, getGameTimer()
+        return reply(menuId, 1, selected, '')
+    end
+
+    local function receive(id, style, title, first, second, text)
+        local request = active
+        if not request then return end
+        local elapsed = getGameTimer() - request.at
+        if elapsed < 0 or elapsed >= timeout then return stop('Сервер не ответил на /gun.') end
+        if not host.spawned() then return stop() end
+        if id < 0 or id == 65535 then return end
+        if request.waitingForAmount then
+            if id ~= quantityId or style ~= 1
+                or has(lower(title) .. ' ' .. lower(first) .. ' ' .. lower(text), restricted) then
+                return stop('Неожиданное окно количества. Продолжите вручную.')
+            end
+            stop()
+            return reply(quantityId, 1, -1, tostring(request.amount))
+        end
+        if id ~= menuId or style ~= 4 or words(title) ~= ' меню оружия '
+            or words(first) ~= ' выбрать ' or words(second) ~= ' отмена ' then
+            return stop('Неожиданное окно /gun. Продолжите вручную.')
+        end
+        return chooseWeapon(request, text)
+    end
+
+    local function start(args)
+        if active then return say('Запрос уже идёт. Дождитесь ответа сервера.') end
+        if not host.spawned() or isCharDead(PLAYER_PED) or sampIsDialogActive() or isGamePaused() then
+            return say('Дождитесь появления персонажа и закройте текущий диалог.')
+        end
+        local name, count = tostring(args or ''):match('^%s*(.-)%s+(%d+)%s*$')
+        local key = words(name)
+        local gold = key == ' akgold '
+        local id = gold and 30 or keys[key] or tonumber(name)
+        if not id or id < 22 or id > 34 or id ~= math.floor(id) or not count
+            or #count > 9 or tonumber(count) < 1 then
+            return say('Формат /quikgun m4 100, /quikgun akgold 50 или /quikgun 31 100.')
+        end
+        local request = {weapon=id, gold=gold, amount=tonumber(count), at=getGameTimer()}
+        active = request
+        local ok, result = pcall(sampSendChat, '/gun')
+        if not ok or result == false then return stop('Не удалось отправить /gun.') end
+        lua_thread.create(function()
+            while active == request do
+                local elapsed = getGameTimer() - request.at
+                if elapsed < 0 or elapsed >= timeout then
+                    stop(request.waitingForAmount and 'Сервер не открыл окно количества.' or 'Сервер не ответил на /gun.')
+                    return
+                end
+                wait(100)
+            end
+        end)
+    end
+
+    if type(sampIsChatCommandDefined) == 'function' and sampIsChatCommandDefined('quikgun') then
+        return say('Команда /quikgun уже занята.')
+    end
+    local previousShow = events.onShowDialog
+    events.onShowDialog = function(...)
+        if active then
+            local ok, handled = pcall(receive, ...)
+            if not ok then
+                print('[Anti-Farm Helper] /quikgun: ' .. tostring(handled))
+                stop('Ошибка обработки /gun. Продолжите вручную.')
+            elseif handled == false then return false end
+        end
+        if previousShow then return previousShow(...) end
+    end
+    sampRegisterChatCommand('quikgun', start)
+end
+end
+
 ---@diagnostic disable: undefined-global, lowercase-global
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
@@ -87,7 +255,7 @@ script_name("Anti-Farm Helper") script_description("Anti-Farm Helper") script_au
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.7.3'
+    local AFH_UPDATE_VERSION = '1.8.0'
     local UPDATE_HOST = 'raw.githubusercontent.com'
     local UPDATE_PATH = '/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua'
     local UPDATE_MAX_BYTES = 12 * 1024 * 1024
@@ -144,7 +312,6 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         local files = require('lib.afh_config_io')
         local ok, err = files.write(destination, data, backup)
         if not ok then error('Не удалось сохранить обновление: ' .. tostring(err)) end
-        say('Установлена версия ' .. version .. '. Перезагружаю скрипт.')
     end
     -- The worker owns all WinHTTP handles. It does not call MoonLoader or register native callbacks.
     local function fetchUpdate(host, path, limit)
@@ -217,7 +384,6 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     local request, job, reloadAt
     local addonStatus = {}
     local nextPoll = 0
-    local availableVersion
 
     local function log(message)
         print('[Anti-Farm Helper] Updater: ' .. message)
@@ -252,48 +418,142 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         return (ffi.string(digest, 32):gsub('.', function(byte) return ('%02x'):format(byte:byte()) end))
     end
 
+    local offer
+    local addons = {
+        {'reminder', 'Reminder'}, {'fast_map', 'Fast Map'}, {'chat_filter', 'Chat Cliner'},
+        {'ultimate_genrl', 'Ultimate Genrl'}
+    }
+    local function addonEntry(manifest, id)
+        local entry = type(manifest.addons) == 'table' and manifest.addons[id]
+        if type(entry) ~= 'table' or entry.api ~= 1 or type(entry.sha256) ~= 'string'
+            or #entry.sha256 ~= 64 or entry.sha256:find('[^%x]')
+            or (entry.version ~= nil and not parse(entry.version)) then
+            error('Некорректная запись дополнения ' .. id, 0)
+        end
+        entry.sha256 = entry.sha256:lower()
+        return entry
+    end
+
+    local function highlights(text)
+        local lines = {}
+        if type(text) ~= 'string' then return lines end
+        if text:find('[\208\209][\128-\191]') then
+            local ok, decoded = pcall(function() return require('encoding').UTF8:decode(text) end)
+            if not ok or type(decoded) ~= 'string' then return lines end
+            text = decoded
+        end
+        for line in text:gmatch('[^\r\n]+') do
+            line = line:gsub('%c', ' '):gsub('{%x+}', ''):match('^%s*(.-)%s*$')
+            if #line > 100 then line = line:sub(1, 97) .. '...' end
+            if line ~= '' then lines[#lines + 1] = line end
+            if #lines == 3 then break end
+        end
+        return lines
+    end
+
+    local function plan(manifest)
+        local batch = {items = {}, labels = {}, notes = highlights(manifest.changelog)}
+        local function add(id, entry, name, old)
+            table.insert(batch.items, {id = id, entry = entry, old = old})
+            table.insert(batch.labels, name .. ' ' .. entry.version)
+        end
+        for _, spec in ipairs(addons) do
+            local id = spec[1]
+            local entry = type(manifest.addons) == 'table' and manifest.addons[id]
+            if type(entry) == 'table' and entry.version then
+                local old = AFH_ADDONS.read(id)
+                if old then
+                    entry = addonEntry(manifest, id)
+                    local version = AFH_ADDONS.version(old)
+                    if parse(version) and compare(entry.version, version) == 1 then
+                        add(id, entry, spec[2], old)
+                    end
+                end
+            end
+        end
+        if compare(manifest.version, AFH_UPDATE_VERSION) == 1 then
+            add(nil, manifest, 'Anti-Farm Helper')
+        end
+        return batch
+    end
+
+    local function commit(batch)
+        local files = require('lib.afh_config_io')
+        local written = {}
+        local ok, err = pcall(function()
+            for _, item in ipairs(batch.items) do
+                if item.id then
+                    assert(AFH_ADDONS.read(item.id) == item.old, 'Файл дополнения изменился. Повторите проверку.')
+                    assert(files.write(AFH_ADDONS.path(item.id), item.data, backup))
+                    table.insert(written, item)
+                else
+                    install(item.data, item.entry.version)
+                end
+            end
+        end)
+        if not ok then
+            for _, item in ipairs(written) do
+                local callOk, restored = pcall(files.write, AFH_ADDONS.path(item.id), item.old)
+                if not callOk or not restored then
+                    err = tostring(err) .. ' Восстановите ' .. item.id .. ' из .bak.'
+                end
+            end
+            error(err, 0)
+        end
+        offer = nil
+        say('Обновлено: ' .. table.concat(batch.labels, ', ') .. '. Перезагружаю скрипт.')
+        reloadAt = getGameTimer() + 500
+    end
+
+    local function downloadNext(batch, index)
+        local item = batch.items[index]
+        if not item then return commit(batch) end
+        request = {kind = item.id and 'addon' or 'script', id = item.id, batch = batch, index = index}
+    end
+
     local function acceptResult(current, data)
         if current.kind == 'addon_manifest' then
-            local manifest = decodeJson(data)
-            local entry = type(manifest) == 'table' and type(manifest.addons) == 'table' and manifest.addons[current.id]
-            if type(entry) ~= 'table' or entry.api ~= 1 or type(entry.sha256) ~= 'string'
-                or #entry.sha256 ~= 64 or entry.sha256:find('[^%x]') then
-                error('Дополнение для этой версии ещё не опубликовано.', 0)
-            end
-            request = {kind = 'addon', id = current.id, sha256 = entry.sha256:lower()}
-            return
-        end
-        if current.kind == 'addon' then
-            if sha256(data) ~= current.sha256 then error('SHA-256 дополнения не совпадает.', 0) end
-            AFH_ADDONS.save(current.id, data)
-            addonStatus[current.id] = {text = 'Скачано. Дополнение загрузится при следующем запуске.', installed = true}
+            local entry = addonEntry(validateManifest(data), current.id)
+            request = {kind = 'addon', id = current.id, entry = entry}
             return
         end
         if current.kind == 'manifest' then
-            local manifest = validateManifest(data)
-            local order = compare(manifest.version, AFH_UPDATE_VERSION)
-            if order <= 0 then
-                availableVersion = nil
-                if not current.quiet then say('Установлена актуальная версия: ' .. AFH_UPDATE_VERSION) end
+            local batch = plan(validateManifest(data))
+            if #batch.items == 0 then
+                offer = nil
+                if not current.quiet then say('Ядро и установленные дополнения актуальны.') end
+            elseif current.install then
+                downloadNext(batch, 1)
             else
-                availableVersion = manifest.version
-                if current.install then
-                    request = {kind = 'script', manifest = manifest}
-                elseif not current.quiet then
-                    say('Доступна версия ' .. manifest.version .. '. Для установки введите /afhupdate install.')
+                offer = {title = table.concat(batch.labels, ', '), notes = batch.notes}
+                if not current.quiet then
+                    say('Доступно: ' .. offer.title)
+                    for _, line in ipairs(offer.notes) do say('- ' .. line) end
+                    say('Для установки введите /afhupdate install.')
                 end
             end
             return
         end
-
-        local manifest = current.manifest
-        if sha256(data) ~= manifest.sha256 then error('SHA-256 скачанного Lua не совпадает с манифестом.', 0) end
-        if versionOf(data) ~= manifest.version or not data:find('script_name("Anti-Farm Helper")', 1, true) or
-            not data:match('%-%- AFH file complete%s*$') then
-            error('Скачанный Lua не прошёл проверку версии и структуры.', 0)
+        local batch = current.batch
+        local item = batch and batch.items[current.index]
+        local entry = item and item.entry or current.entry
+        if sha256(data) ~= entry.sha256 then error('SHA-256 не совпадает: ' .. (current.id or 'Anti-Farm Helper'), 0) end
+        if current.id then
+            AFH_ADDONS.validate(current.id, data, entry.version)
+            if not batch then
+                AFH_ADDONS.save(current.id, data)
+                addonStatus[current.id] = {text = 'Скачано. Дополнение загрузится при следующем запуске.', installed = true}
+                return
+            end
+        else
+            if versionOf(data) ~= entry.version or not data:find('script_name("Anti-Farm Helper")', 1, true)
+                or not data:match('%-%- AFH file complete%s*$') then
+                error('Скачанный Lua не прошёл проверку версии и структуры.', 0)
+            end
+            compile(data)
         end
-        install(data, manifest.version)
-        reloadAt = getGameTimer() + 500
+        item.data = data
+        downloadNext(batch, current.index + 1)
     end
 
     local function complete(data, err)
@@ -306,14 +566,14 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         else
             local message = tostring(err or 'пустой ответ'):gsub('^.-:%d+: ', '')
             log(current.kind .. ' failed: ' .. message)
-            if current.id then addonStatus[current.id] = {text = 'Ошибка загрузки: ' .. message}
+            if current.id and not current.batch then addonStatus[current.id] = {text = 'Ошибка загрузки: ' .. message}
             elseif not current.quiet then say('Проверка обновлений: ' .. message) end
         end
     end
 
     local updater = {}
     function updater.availableVersion()
-        return availableVersion
+        return offer and offer.title, offer and offer.notes
     end
 
     function updater.check(args, quiet)
@@ -335,7 +595,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     end
 
     function updater.canInstall()
-        return not reloadAt and not (request and request.id)
+        return not reloadAt and not (request and request.kind ~= 'manifest')
     end
 
     function updater.addonState(id)
@@ -354,6 +614,27 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         else
             request = {kind = 'addon_manifest', id = id}
         end
+    end
+
+    function updater.changeInstallation(id, restore)
+        if not AFH_ADDONS.isKnown(id) then return nil, 'Неизвестное дополнение.' end
+        if request or reloadAt then return nil, 'Дождитесь завершения обновления.' end
+        local path = AFH_ADDONS.path(id)
+        local saved = path .. '.removed'
+        local ok, err
+        if restore then
+            if doesFileExist(path) then return nil, 'Дополнение уже установлено.' end
+            ok, err = os.rename(saved, path)
+        else
+            ok, err = require('lib.afh_config_io').replace(path, saved)
+        end
+        if not ok then
+            log('addon ' .. id .. ': ' .. tostring(err))
+            return nil, 'Не удалось переместить файл дополнения. Проверьте права доступа.'
+        end
+        offer, addonStatus[id] = nil, nil
+        reloadAt = getGameTimer() + 300
+        return true
     end
 
     function updater.tick()
@@ -4915,6 +5196,8 @@ end
 do
 -- Optional modules are loaded by Anti-Farm, in its Lua state.
 local addonSpecs = {
+    ultimate_genrl = { modules = {'lib.afh_ultimate_genrl'},
+        description = 'Ultimate Genrl от lay3r заменяет звуки игры. Скачайте наш набор или добавьте свои звуки в resource/ugenrl.' },
     reminder = { modules = {'lib.afh_reminder', 'lib.afh_reminder_ui'},
         description = 'Напоминалка показывает расписание событий, время до их начала и таймеры. Панель можно перемещать мышью при открытом меню.' },
     fast_map = { modules = {'lib.afh_game_map', 'lib.afh_fast_map'},
@@ -4929,6 +5212,33 @@ local function addonIdentity(source, id)
         and source:match('%-%- AFH addon complete%s*$') ~= nil
 end
 AFH_ADDONS = {}
+AFH_ADDONS.path = addonPath
+
+function AFH_ADDONS.read(id)
+    local path = addonPath(id)
+    if not doesFileExist(path) then return end
+    local file = assert(io.open(path, 'rb'))
+    local source = file:read(4 * 1024 * 1024 + 1)
+    file:close()
+    if source and #source <= 4 * 1024 * 1024 and addonIdentity(source, id) then return source end
+end
+
+function AFH_ADDONS.version(source)
+    local marker = source:match('^[^\n]*\n%-%- AFH_ADDON_VERSION: ([^\r\n]*)')
+    return marker or '1.0.0'
+end
+
+function AFH_ADDONS.validate(id, source, version)
+    assert(addonSpecs[id] and addonIdentity(source, id), 'Неверный файл дополнения.')
+    assert(not version or AFH_ADDONS.version(source) == version, 'Неверная версия дополнения ' .. id)
+    local modules = assert(loadstring(source, '@' .. addonPath(id)))()
+    assert(type(modules) == 'table', 'invalid addon module table')
+    for _, name in ipairs(addonSpecs[id].modules) do
+        assert(type(modules[name]) == 'function', 'missing module ' .. name)
+    end
+    return modules
+end
+
 
 function AFH_ADDONS.load(id)
     local spec = addonSpecs[id]
@@ -4936,15 +5246,8 @@ function AFH_ADDONS.load(id)
     local path = addonPath(id)
     if not doesFileExist(path) then return false end
     local ok, err = pcall(function()
-        local file = assert(io.open(path, 'rb'))
-        local source = file:read(4 * 1024 * 1024 + 1)
-        file:close()
-        assert(source and #source <= 4 * 1024 * 1024 and addonIdentity(source, id), 'invalid addon')
-        local modules = assert(loadstring(source, '@' .. path))()
-        assert(type(modules) == 'table', 'invalid addon module table')
-        for _, name in ipairs(spec.modules) do
-            assert(type(modules[name]) == 'function', 'missing module ' .. name)
-        end
+        local source = assert(AFH_ADDONS.read(id), 'invalid addon')
+        local modules = AFH_ADDONS.validate(id, source)
         for _, name in ipairs(spec.modules) do
             package.loaded[name] = nil
             package.preload[name] = modules[name]
@@ -4955,6 +5258,36 @@ function AFH_ADDONS.load(id)
         return false
     end
     return true
+end
+
+local installErrors = {}
+function AFH_ADDONS.manage(id, title)
+    local path = addonPath(id)
+    local ui = AFH_UI.Components
+    if doesFileExist(path) then
+        local popup = nioUiUtf8('Удалить ' .. title .. '?##remove_' .. id)
+        if ui.Button(nioUiUtf8('Удалить дополнение') .. '##remove_' .. id) then
+            imgui.OpenPopup(popup)
+        end
+        if ui.BeginPopupModal(popup, nil, imgui.WindowFlags.AlwaysAutoResize) then
+            imgui.TextUnformatted(nioUiUtf8('Настройки и ресурсы сохранятся. Anti-Farm перезагрузится.'))
+            imgui.TextUnformatted(nioUiUtf8('Вернуть дополнение можно из этой вкладки.'))
+            if ui.Button(nioUiUtf8('Удалить') .. '##confirm_' .. id) then
+                local ok, err = AFH_UPDATER.changeInstallation(id, false)
+                installErrors[id] = err
+                imgui.CloseCurrentPopup()
+            end
+            imgui.SameLine()
+            if ui.Button(nioUiUtf8('Отмена') .. '##cancel_' .. id) then imgui.CloseCurrentPopup() end
+            ui.EndPopup()
+        end
+    elseif doesFileExist(path .. '.removed') then
+        if ui.Button(nioUiUtf8('Восстановить с диска') .. '##restore_' .. id) then
+            local ok, err = AFH_UPDATER.changeInstallation(id, true)
+            installErrors[id] = err
+        end
+    end
+    if installErrors[id] then imgui.TextWrapped('%s', nioUiUtf8(installErrors[id])) end
 end
 
 function AFH_ADDONS.draw(id)
@@ -4973,8 +5306,6 @@ function AFH_ADDONS.isKnown(id)
 end
 
 function AFH_ADDONS.save(id, source)
-    assert(addonSpecs[id] and addonIdentity(source, id), 'Неверный файл дополнения.')
-    assert(loadstring(source, '@' .. addonPath(id)))
     if not doesDirectoryExist(addonDirectory) then createDirectory(addonDirectory) end
     local ok, err = require('lib.afh_config_io').write(addonPath(id), source)
     if not ok then error('Не удалось сохранить дополнение: ' .. tostring(err), 0) end
@@ -5135,6 +5466,57 @@ function NIO.Thefts.draw()
 end
 
 
+function NIO.initQuickGun()
+    require('lib.afh_quikgun')({spawned = afhIsLocalPlayerSpawnedSafe}, function(message)
+        sampAddChatMessage('[Anti-Farm Helper | /quikgun] ' .. message, -1)
+    end)
+end
+function NIO.initLocalTools()
+    local path = worked_dir .. '/afh-private/GaroHack.lua'
+    if IS_MOBILE or not doesFileExist(path) then return end
+    local init = assert(loadfile(path))()
+    assert(type(init) == 'function', 'invalid local tools')
+    init({spawned = afhIsLocalPlayerSpawnedSafe,
+        soundInfo = function(id)
+            if NIO.genrl and NIO.genrl.soundInfo then return NIO.genrl.soundInfo(id) end
+        end})
+end
+function NIO.initGenrl()
+    if not AFH_ADDONS.load('ultimate_genrl') then return end
+    if IS_MOBILE then
+        NIO.genrlError = 'Ultimate Genrl доступен только на Windows.'
+        return
+    end
+    if doesFileExist(worked_dir .. '/ugenrl.lua') or
+        (type(sampIsChatCommandDefined) == 'function' and sampIsChatCommandDefined('ugs')) then
+        NIO.genrlError = 'Отключите отдельный ugenrl.lua и перезапустите игру. Команда /ugs должна быть свободна.'
+        return
+    end
+    local genrl = require('lib.afh_ultimate_genrl')
+    genrl.init({
+        utf8 = nioUiUtf8,
+        spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end,
+        busy = function() return MODULE.Main.Window[0] or sampIsChatInputActive() or sampIsDialogActive()
+            or (type(isSampfuncsConsoleActive) == 'function' and isSampfuncsConsoleActive()) end
+    })
+    NIO.genrl = genrl
+    NIO.genrlDestroy = genrl.destroy
+    sampRegisterChatCommand('ugs', function()
+        MODULE.Main.openExtras, MODULE.Main.openGenrl, MODULE.Main.openFastMap = true, true, false
+        NIO_ANIM.open(MODULE.Main.Window, 'window:Main')
+    end)
+end
+function NIO.genrlTick()
+    local ok, err = pcall(NIO.genrl.tick)
+    if not ok then
+        pcall(NIO.genrl.destroy)
+        NIO.genrl, NIO.genrlError = nil, 'Ошибка звука. Проверьте moonloader.log и перезагрузите скрипт.'
+        print('[Ultimate Genrl] ' .. tostring(err))
+    end
+end
+function sampev.onPlayAudioStream()
+    if NIO.genrl and NIO.genrl.enabled() then return false end
+end
 function NIO.initFastMap()
     if not AFH_ADDONS.load('fast_map') then return end
     local map = require('lib.afh_fast_map')
@@ -5180,7 +5562,7 @@ function NIO.RP.bodycamReady()
     return afhIsLocalPlayerSpawnedSafe() and doesCharExist(PLAYER_PED) and not isCharDead(PLAYER_PED)
 end
 function main() while not isSampLoaded() or not
-isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter}) do
+isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initQuickGun, NIO.initLocalTools}) do
     local ok, err = pcall(initAddon)
     if not ok then print('[Anti-Farm Helper] Addon startup: ' .. tostring(err)) end
 end if settings.general.fraction_mode == '' then repeat wait(0) until
@@ -5202,7 +5584,7 @@ hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. g
 -- F12
         NIO.X.cancel()
 if NIO.RP.cancelAll() then pcall(function() MODULE.Binder.state.isPause = false if MODULE.CommandPause and MODULE.CommandPause.Window and MODULE.CommandPause.Window[0] then NIO_ANIM.close(MODULE.CommandPause.Window, 'window:CommandPause') end end)
-sampAddChatMessage('[Anti-Farm Helper] {ffffff}Текущие RP-отыгровки остановлены клавишей F12.', message_color) end end OBREZ_TIMER.tick() TRAKSA_TIMER.tick() if NIO.reminder then NIO.reminder.tick() end if NIO.fastMap then NIO.fastMap.tick() end NIO.Thefts.tick() NIO.Scanner.executeCommand = NIO.Scanner.executeCommand or function(cmd,id) for _,v in ipairs(modules.commands.data.commands.my) do if v.cmd==cmd and v.enable and v.arg=='{id}' then NIO.Command.process('/'..cmd..' '..id) return end end end NIO.Scanner.tick() updateTarget() NIO.FastWanted.tickTargetAI() renderTargetIndicator() renderChaseHud() if type(renderNIOToast) == 'function' then
+sampAddChatMessage('[Anti-Farm Helper] {ffffff}Текущие RP-отыгровки остановлены клавишей F12.', message_color) end end OBREZ_TIMER.tick() TRAKSA_TIMER.tick() if NIO.reminder then NIO.reminder.tick() end if NIO.fastMap then NIO.fastMap.tick() end if NIO.genrl then NIO.genrlTick() end NIO.Thefts.tick() NIO.Scanner.executeCommand = NIO.Scanner.executeCommand or function(cmd,id) for _,v in ipairs(modules.commands.data.commands.my) do if v.cmd==cmd and v.enable and v.arg=='{id}' then NIO.Command.process('/'..cmd..' '..id) return end end end NIO.Scanner.tick() updateTarget() NIO.FastWanted.tickTargetAI() renderTargetIndicator() renderChaseHud() if type(renderNIOToast) == 'function' then
 renderNIOToast() end local auto_feature_now = os.clock() if auto_feature_now >= AUTO_FEATURE_STATE.flip_next_check then AUTO_FEATURE_STATE.flip_next_check = auto_feature_now + 0.10 auto_flip_domkrat_tick(auto_feature_now) end
 local police_mode = isMode('police') or isMode('fbi')
 if police_mode and settings.mj.auto_bodycamera and not SMART_AUTO.bodycam_active and not NIO.X.camPending and not NIO.RP.isBusy() and getGameTimer() - NIO.RP.last_chat_send >= 930 then
@@ -6499,12 +6881,12 @@ return s:gsub("\\", "\\\\"):gsub('"', '\\"') end local safe_type = escape_js(typ
 sampAddChatMessage('[ShowTextDraw] {ffffff}ID ' .. id .. " | Text " .. data.text .. ' | ModelID ' .. data.modelId .. " |", message_color) print("[ShowTextDraw] ID " .. id .. " | Text " .. data.text .. ' | ModelID ' .. data.modelId .. " |") end if
 data.text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~r~Sport!') then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Активирован режим езды Sport!', message_color) return false end if data.text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~g~Comfort!') then
 sampAddChatMessage('[Anti-Farm Helper] {ffffff}Активирован режим езды Comfort!', message_color) return false end end function sampev.onSendClickTextDraw(textdrawId) if MODULE.DEBUG then sampAddChatMessage('[ClickTextDraw] {ffffff}ID ' .. textdrawId,
-message_color) print('[ClickTextDraw] ID ' .. textdrawId) end end function sampev.onSendTakeDamage(playerId, damage, weapon) if MODULE.DEBUG then sampAddChatMessage('[TakeDamage] {ffffff}ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " ..
+message_color) print('[ClickTextDraw] ID ' .. textdrawId) end end function sampev.onSendTakeDamage(playerId, damage, weapon) if NIO.genrl then pcall(NIO.genrl.damage, 'pain', weapon) end if MODULE.DEBUG then sampAddChatMessage('[TakeDamage] {ffffff}ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " ..
 weapon, message_color) print('[TakeDamage] ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " .. weapon) end if playerId ~= 65535 then playerId2 = playerId1 playerId1 = playerId if isParamSampID(playerId) and playerId1 ~= playerId2 and
 tonumber(playerId) ~= 0 and weapon then local weapon_name = get_name_weapon(weapon) if weapon_name then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Игрок ' .. sampGetPlayerNickname(playerId) .. '[' .. playerId .. '] напал на вас используя ' ..
 weapon_name .. '['.. weapon .. ']!', message_color) if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then if ((MODULE.Patrool.Window[0]) and (MODULE.Patrool.ComboCode[0] ~= 1)) then sampAddChatMessage(
 '[Anti-Farm Helper | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color) MODULE.Patrool.ComboCode[0] = 1 MODULE.Patrool.code = 'CODE 0' end if ((MODULE.Post.Window[0]) and (MODULE.Post.ComboCode[0] ~= 1)) then
-sampAddChatMessage('[Anti-Farm Helper | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color) MODULE.Post.ComboCode[0] = 1 MODULE.Post.code = 'CODE 0' end end end end end end function sampev.onSendGiveDamage(playerId, damage, weapon, bodypart) if MODULE.DEBUG then
+sampAddChatMessage('[Anti-Farm Helper | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color) MODULE.Post.ComboCode[0] = 1 MODULE.Post.code = 'CODE 0' end end end end end end function sampev.onSendGiveDamage(playerId, damage, weapon, bodypart) if NIO.genrl then pcall(NIO.genrl.damage, 'hit', weapon) end if MODULE.DEBUG then
 sampAddChatMessage('[GiveDamage] {ffffff}ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " .. weapon .. " | Body " .. bodypart, message_color) print('[GiveDamage] ID ' .. playerId .. " | Damage " .. damage .. " | Weapon " .. weapon ..
 " | Body " .. bodypart) end end smartTimersSave = function() local payload = safe_encode_json(SMART_TIMERS) if not payload then return false end return require('lib.afh_config_io').save(SMART_TIMERS_PATH, payload) end smartTimersLoad = function() SMART_TIMERS = {} local file = io.open(SMART_TIMERS_PATH, 'r') if not file then return end local content = file:read('*a') file:close() if not content or content == '' then
 return end local ok, data = pcall(decodeJson, content) if ok and type(data) == 'table' then for _, timer in ipairs(data) do if type(timer) == 'table' then local expires_at = tonumber(timer.expires_at) local name = tostring(timer.name or '') if
@@ -8088,15 +8470,22 @@ _main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_
 16.0, _main_dt) MODULE.Main._window_anim_h = NIO_THEME.approach(MODULE.Main._window_anim_h, _main_target_h, 16.0, _main_dt) imgui.SetNextWindowSize(imgui.ImVec2(MODULE.Main._window_anim_w, MODULE.Main._window_anim_h), imgui.Cond.Always) AFH_UI.Components.Begin(
 'Anti-Farm Helper##main', MODULE.Main.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() do
     local updater = _G.AFH_UPDATER
-    local version = updater and updater.availableVersion and updater.availableVersion()
+    local version, notes
+    if updater then version, notes = updater.availableVersion() end
     if version and MODULE.Main._afh_update_seen ~= version then
         MODULE.Main._afh_update_seen = version
         imgui.OpenPopup(u8('Доступно обновление##afh_update_offer'))
     end
     imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Appearing, imgui.ImVec2(0.5, 0.5))
     if AFH_UI.Components.BeginPopupModal(u8('Доступно обновление##afh_update_offer'), nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoCollapse) then
-        imgui.TextWrapped('%s', u8('Доступна новая версия Anti-Farm Helper: ' .. tostring(version or '')))
-        imgui.TextWrapped('%s', u8('Скачать и установить её сейчас?'))
+        imgui.PushTextWrapPos(420 * settings.ui.dpi)
+        imgui.Text('%s', u8('К установке: ' .. tostring(version or '')))
+        if notes and #notes > 0 then
+            imgui.Separator()
+            for _, line in ipairs(notes) do imgui.Text('%s', u8('- ' .. line)) end
+            imgui.Separator()
+        end
+        imgui.PopTextWrapPos()
         if AFH_UI.Components.Button(u8('Скачать и установить'), imgui.ImVec2(220 * settings.ui.dpi, 28 * settings.ui.dpi)) then
             if updater and updater.check and (not updater.canInstall or updater.canInstall()) then
                 updater.check('install')
@@ -8351,20 +8740,31 @@ fa.TRIANGLE_EXCLAMATION .. '##delete_helper', _, imgui.WindowFlags.NoResize + im
 'Также будут удалены все настройки и команды.') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Отмена##cancel_delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end imgui.SameLine() if
 AFH_UI.Components.Button(fa.TRASH_CAN .. u8' Удалить##delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then delete_helper_data(true) end AFH_UI.Components.End() end imgui.EndChild() end end imgui.EndTabItem() end 
 if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
-    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap
+    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl
     MODULE.Main.openExtras = false
     MODULE.Main._root_tab = 'extras'
     if AFH_UI.Components.BeginTabBar('##AFH_EXTRA_TABS') then
         if AFH_UI.Components.BeginTabItem(u8'Напоминалка', nil, openReminder and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+            AFH_ADDONS.manage('reminder', 'Напоминалку')
             if NIO.reminderUI then NIO.reminderUI.drawTab() else AFH_ADDONS.draw('reminder') end
             imgui.EndTabItem()
         end
         if AFH_UI.Components.BeginTabItem(u8'Fast Map', nil, MODULE.Main.openFastMap and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
             MODULE.Main.openFastMap = false
+            AFH_ADDONS.manage('fast_map', 'Fast Map')
             if NIO.fastMap then NIO.fastMap.drawTab() else AFH_ADDONS.draw('fast_map') end
             imgui.EndTabItem()
         end
+        if AFH_UI.Components.BeginTabItem('Ultimate Genrl', nil, MODULE.Main.openGenrl and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+            MODULE.Main.openGenrl = false
+            AFH_ADDONS.manage('ultimate_genrl', 'Ultimate Genrl')
+            if NIO.genrl then NIO.genrl.drawTab()
+            elseif NIO.genrlError then imgui.TextWrapped('%s', u8(NIO.genrlError))
+            else AFH_ADDONS.draw('ultimate_genrl') end
+            imgui.EndTabItem()
+        end
         if AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
+            AFH_ADDONS.manage('chat_filter', 'Chat Cliner')
             if NIO.chatFilter then NIO.chatFilter.draw() else AFH_ADDONS.draw('chat_filter') end
             imgui.EndTabItem()
         end
@@ -10223,7 +10623,7 @@ function nioPiePlaySound(kind, volume) kind = (kind == 'select') and 'select' or
 stream) if not ok or state ~= 1 then chosen, chosen_index = stream, index break end end if not chosen then chosen, chosen_index = pool[start], start pcall(setAudioStreamState, chosen, 0) end local v = tonumber(volume) or NIOPie.sound.volume[kind] or
 0.58 pcall(setAudioStreamVolume, chosen, v) pcall(setAudioStreamState, chosen, 1) NIOPie.sound.cursors[kind] = (chosen_index % count) + 1 return true end local function nioPieReleaseSoundPools() for _, pool in pairs(NIOPie.sound.pools) do for _,
 stream in ipairs(pool) do pcall(setAudioStreamState, stream, 0) pcall(releaseAudioStream, stream) end end NIOPie.sound.pools = { hover = {}, select = {} } NIOPie.sound.cursors = { hover = 1, select = 1 } end function onExitScript(script) if script ==
-thisScript() then nioPieReleaseSoundPools() if type(nioNotifyReleaseSoundPool) == 'function' then nioNotifyReleaseSoundPool() end end end local NIO_PIE_MAX_ITEMS = 8
+thisScript() then if NIO.genrlDestroy then pcall(NIO.genrlDestroy) end nioPieReleaseSoundPools() if type(nioNotifyReleaseSoundPool) == 'function' then nioNotifyReleaseSoundPool() end end end local NIO_PIE_MAX_ITEMS = 8
 local function nioPieRenderLimit(items)
     if #items <= NIO_PIE_MAX_ITEMS then return items end
     local cache = NIOPie._render_limit_cache
@@ -11299,6 +11699,6 @@ end
 end)()
 
 
-function onScriptTerminate(script, game_quit) if script == thisScript() then if NIO.X.dirty then save_settings() end NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end if script == thisScript() and not game_quit and not reload_script then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!', message_color) if not IS_MOBILE then
+function onScriptTerminate(script, game_quit) if script == thisScript() then if NIO.genrlDestroy then pcall(NIO.genrlDestroy) end if NIO.X.dirty then save_settings() end NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end if script == thisScript() and not game_quit and not reload_script then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!', message_color) if not IS_MOBILE then
 sampAddChatMessage('[Anti-Farm Helper] {ffffff}Используйте ' .. message_color_hex .. 'CTRL {ffffff}+ ' .. message_color_hex .. 'R {ffffff}чтобы перезапустить хелпер.', message_color) end end end
 -- AFH file complete

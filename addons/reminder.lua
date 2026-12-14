@@ -1,4 +1,5 @@
 -- AFH addon reminder
+-- AFH_ADDON_VERSION: 1.1.0
 return {
     ["lib.afh_reminder"] = function(...)
 -- Reminder logic shared by Anti-Farm Helper. Text is stored in CP1251.
@@ -11,7 +12,7 @@ local cfg = {
     theft = {last_sale = 0}, mask = {last_use = 0},
     settings = {scale = 1.0, alpha = 0.78, sort = 'default', alert_mins = 5,
         show_next = true, hide_distant = true, traksa_hide_idle = false, accessory_hud = 'separate'},
-    hide = {}
+    hide = {}, custom = {next_id = 1}
 }
 R.cfg = cfg
 local previous, fired, flash = {}, {}, {}
@@ -53,6 +54,71 @@ function R.save()
     rowsCache, rowsSecond = nil, nil
     if not configPath then return false end
     return require('lib.afh_config_io').saveIni(configPath, cfg)
+end
+
+-- Custom names are hex-encoded to keep the INI grammar and user text separate.
+local MAX_CUSTOM, MAX_MINUTES = 50, 525600
+local function validName(name)
+    if type(name) ~= 'string' then return nil end
+    name = name:gsub('[%c]', ''):gsub('{%x%x%x%x%x%x%x%x}', ''):gsub('{%x%x%x%x%x%x}', '')
+    name = name:match('^%s*(.-)%s*$')
+    if name == '' or #name > 48 then return nil end
+    return name
+end
+local function decodeCustom(id, value)
+    if type(id) ~= 'string' or not id:match('^item_%d+$') or type(value) ~= 'string' then return nil end
+    local deadline, hex = value:match('^(%d+):(%x+)$')
+    deadline = tonumber(deadline)
+    if not deadline or deadline < 1 or deadline > 253402300799 or #hex > 96 or #hex % 2 ~= 0 then return nil end
+    local name = hex:gsub('%x%x', function(pair) return string.char(tonumber(pair, 16)) end)
+    name = validName(name)
+    if not name then return nil end
+    return {id = id, name = name, deadline = deadline}
+end
+function R.customReminders()
+    local result = {}
+    for id, value in pairs(cfg.custom) do
+        local item = decodeCustom(id, value)
+        if item then result[#result + 1] = item end
+    end
+    table.sort(result, function(a, b)
+        if a.deadline == b.deadline then return a.id < b.id end
+        return a.deadline < b.deadline
+    end)
+    return result
+end
+function R.createReminder(name, minutes)
+    name = validName(name)
+    minutes = tonumber(minutes)
+    if not name then return false, 'Укажите имя от 1 до 48 символов.' end
+    if not minutes or minutes ~= math.floor(minutes) or minutes < 1 or minutes > MAX_MINUTES then
+        return false, 'Введите целое число минут от 1 до 525600.'
+    end
+    if #R.customReminders() >= MAX_CUSTOM then return false, 'Можно сохранить до 50 напоминаний.' end
+    local nextId = tonumber(cfg.custom.next_id) or 1
+    if nextId ~= math.floor(nextId) or nextId < 1 or nextId > 2147483647 then nextId = 1 end
+    while cfg.custom['item_' .. nextId] ~= nil do nextId = nextId + 1 end
+    local id = 'item_' .. nextId
+    local oldNext = cfg.custom.next_id
+    local hex = name:gsub('.', function(byte) return ('%02x'):format(byte:byte()) end)
+    cfg.custom[id] = string.format('%.0f:%s', os.time() + minutes * 60, hex)
+    cfg.custom.next_id = nextId + 1
+    if not R.save() then
+        cfg.custom[id], cfg.custom.next_id = nil, oldNext
+        return false, 'Не удалось сохранить напоминание. Проверьте доступ к файлу настроек.'
+    end
+    return true, id
+end
+function R.removeReminder(id)
+    if not decodeCustom(id, cfg.custom[id]) then return false, 'Напоминание не найдено.' end
+    local old = cfg.custom[id]
+    cfg.custom[id] = nil
+    if not R.save() then
+        cfg.custom[id] = old
+        return false, 'Не удалось сохранить удаление напоминания.'
+    end
+    previous[id], fired[id], flash[id] = nil, nil, nil
+    return true
 end
 
 local EVENTS = {
@@ -188,6 +254,15 @@ function R.init(callbacks)
         previous[timer.id] = remaining(timer)
     end
     for _, event in ipairs(EVENTS) do previous[event.id] = getEventStatus(event) end
+    -- Keep only bounded, validated records from the user's config.
+    local custom = {next_id = cfg.custom.next_id}
+    for index, item in ipairs(R.customReminders()) do
+        if index <= MAX_CUSTOM then custom[item.id] = cfg.custom[item.id] end
+    end
+    cfg.custom = custom
+    for _, item in ipairs(R.customReminders()) do
+        previous[item.id] = math.max(0, item.deadline - os.time())
+    end
     if not loaded then R.save() end
     return R
 end
@@ -296,6 +371,14 @@ function R.tick()
         elseif seconds > alertSeconds or seconds <= 0 then fired[id] = nil end
         previous[id] = seconds
     end
+    for _, item in ipairs(R.customReminders()) do
+        local seconds = math.max(0, item.deadline - now)
+        if seconds <= 0 and not fired[item.id] then
+            fired[item.id], flash[item.id] = true, os.clock()
+            say(item.name .. ': время наступило! Удалите напоминание во вкладке Reminder.')
+        end
+        previous[item.id] = seconds
+    end
     local bonus = zavodBonus()
     for _, event in ipairs(EVENTS) do
         local seconds = getEventStatus(event)
@@ -333,6 +416,12 @@ function R.rows()
                 seconds = seconds, ready = false, bonus = eventBonus, flash = flash[event.id]}
         end
     end
+    for _, item in ipairs(R.customReminders()) do
+        local seconds = math.max(0, item.deadline - now)
+        result[#result + 1] = {id = item.id, name = item.name,
+            time = seconds <= 0 and 'ПОРА' or fmtTime(seconds), seconds = seconds,
+            ready = seconds <= 0, bonus = false, flash = flash[item.id]}
+    end
     if cfg.settings.sort == 'time' then
         table.sort(result, function(a, b)
             if a.seconds == b.seconds then return a.id < b.id end
@@ -350,6 +439,9 @@ end,
 local imgui = require 'lib.afh_ui_compat'
 local AFH_UI = require 'lib.afh_ui_core'
 local UI = {}
+local ffi = require 'ffi'
+local encoding = require 'encoding'
+local customError
 local R, host
 local controls
 local drag
@@ -406,7 +498,8 @@ local function drawHud(frame)
     local display = imgui.GetIO().DisplaySize
     local scale = math.max(0.5, math.min(2, tonumber(cfg.settings.scale) or 1))
     local screenScale = math.max(0.5, (display.x - 8 * S) / (270 * S))
-    local heightScale = math.max(0.5,
+    -- A long list can require a smaller scale than the manual slider allows.
+    local heightScale = math.max(0.05,
         (display.y - 16 * S) / ((44 + math.max(1, #rows) * 19) * S))
     scale = math.min(scale, screenScale, heightScale)
     local rowHeight = 19 * S * scale
@@ -499,7 +592,8 @@ end
 
 function UI.init(reminder, context)
     R, host = reminder, context
-    controls = {flag = imgui.new.bool(), number = imgui.new.float(), integer = imgui.new.int()}
+    controls = {flag = imgui.new.bool(), number = imgui.new.float(), integer = imgui.new.int(),
+        customName = imgui.new.char[193](), customMinutes = imgui.new.char[16]('60')}
     imgui.OnFrame(function()
         local visible = R and host.spawned() and not isGamePaused() and bool(R.cfg.hud.visible, true)
         if not visible then finishDrag() end
@@ -537,6 +631,31 @@ function UI.drawTab()
         if AFH_UI.Components.Button(utf8'Сбросить позицию HUD') then
             drag = nil
             R.setPosition(-1, 10)
+        end
+
+        imgui.Separator()
+        imgui.TextDisabled(utf8'МОИ НАПОМИНАНИЯ')
+        AFH_UI.Components.InputTextWithHint('##AFH_REMINDER_NAME', utf8'Имя напоминания', controls.customName, 193)
+        AFH_UI.Components.InputTextWithHint('##AFH_REMINDER_MINUTES', utf8'Время в минутах', controls.customMinutes, 16)
+        if AFH_UI.Components.Button(utf8'Создать напоминание') then
+            local converted, name = pcall(function()
+                return encoding.UTF8:decode(ffi.string(controls.customName), 'CP1251')
+            end)
+            local ok, err
+            if converted then ok, err = R.createReminder(name, ffi.string(controls.customMinutes))
+            else err = 'Не удалось прочитать имя напоминания.' end
+            customError = not ok and err or nil
+            if ok then ffi.fill(controls.customName, 193) end
+        end
+        if customError then imgui.TextWrapped('%s', utf8(customError)) end
+        imgui.TextWrapped('%s', utf8('Напоминание сохраняется после перезахода и остаётся в HUD до удаления. Имя до 48 символов, время от 1 до 525600 минут.'))
+        for _, item in ipairs(R.customReminders()) do
+            local seconds = math.max(0, item.deadline - os.time())
+            imgui.TextWrapped('%s', utf8(item.name .. ' - ' .. (seconds <= 0 and 'Время наступило' or R.format(seconds))))
+            if AFH_UI.Components.Button(utf8('Удалить##AFH_REMINDER_' .. item.id)) then
+                local ok, err = R.removeReminder(item.id)
+                customError = not ok and err or nil
+            end
         end
 
         imgui.Separator()
