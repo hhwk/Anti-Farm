@@ -255,7 +255,7 @@ script_name("Anti-Farm Helper") script_description("Anti-Farm Helper") script_au
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.0'
+    local AFH_UPDATE_VERSION = '1.8.1'
     local UPDATE_HOST = 'raw.githubusercontent.com'
     local UPDATE_PATH = '/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua'
     local UPDATE_MAX_BYTES = 12 * 1024 * 1024
@@ -5476,7 +5476,12 @@ function NIO.initLocalTools()
     if IS_MOBILE or not doesFileExist(path) then return end
     local init = assert(loadfile(path))()
     assert(type(init) == 'function', 'invalid local tools')
-    init({spawned = afhIsLocalPlayerSpawnedSafe,
+    NIO.garoHack = init({spawned = afhIsLocalPlayerSpawnedSafe,
+        button = function(label) return AFH_UI.Components.Button(nioUiUtf8(label)) end,
+        text = function(label) imgui.TextWrapped('%s', nioUiUtf8(label)) end,
+        previewUpdate = function(version, notes)
+            MODULE.Main.updatePreview = {version = version, notes = notes, pending = true}
+        end,
         soundInfo = function(id)
             if NIO.genrl and NIO.genrl.soundInfo then return NIO.genrl.soundInfo(id) end
         end})
@@ -8464,20 +8469,10 @@ ui.theme ~= 2 and settings.ui.theme ~= 4) and imgui.ImVec4(1, 1, 1, 1) or imgui.
 playerColor) local imgui_RGBA = imgui.ImVec4(rgbNormalized[1], rgbNormalized[2], rgbNormalized[3], 1) imgui.CenterColumnColorText(imgui_RGBA, v.nameUI) end if imgui.IsItemClicked() and not v.dist:find(
 'В инте') and NIO.RP.isPlayerValid(v.id,v.nick) then sampSendChat('/pursuit ' .. v.id) end imgui.NextColumn() imgui.CenterColumnText(v.levelUI) imgui.NextColumn() imgui.CenterColumnText(v.distUI) imgui.NextColumn() imgui.Columns(1) end NIO.Thefts.draw() local posX,
 posY = imgui.GetWindowPos().x, imgui.GetWindowPos().y if posX ~= settings.windows_pos.wanteds_menu.x or posY ~= settings.windows_pos.wanteds_menu.y then settings.windows_pos.wanteds_menu = {x = posX, y = posY} queue_settings_save(450) end AFH_UI.Components.End() end )
-imgui.OnFrame( function() return MODULE.Main.Window[0] end, function(player) imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5)) local _main_dpi = settings.ui.dpi or 1.0 local _main_root =
-MODULE.Main._root_tab or 'home' local _main_target_w = math.min(imgui.GetIO().DisplaySize.x - 12, ((_main_root == 'home') and 590 or (_main_root == 'binder' and MODULE.Main._scanner_wide and 850 or 650)) * _main_dpi) local _main_target_h = ((_main_root == 'home') and 370 or 470) * _main_dpi MODULE.Main._window_anim_w = MODULE.Main._window_anim_w or
-_main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_target_h local _main_dt = math.max(0.001, tonumber(NIO_THEME._dt) or 0.016) MODULE.Main._window_anim_w = NIO_THEME.approach(MODULE.Main._window_anim_w, _main_target_w,
-16.0, _main_dt) MODULE.Main._window_anim_h = NIO_THEME.approach(MODULE.Main._window_anim_h, _main_target_h, 16.0, _main_dt) imgui.SetNextWindowSize(imgui.ImVec2(MODULE.Main._window_anim_w, MODULE.Main._window_anim_h), imgui.Cond.Always) AFH_UI.Components.Begin(
-'Anti-Farm Helper##main', MODULE.Main.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() do
+function NIO.drawUpdateOffer(popup, version, notes, preview)
     local updater = _G.AFH_UPDATER
-    local version, notes
-    if updater then version, notes = updater.availableVersion() end
-    if version and MODULE.Main._afh_update_seen ~= version then
-        MODULE.Main._afh_update_seen = version
-        imgui.OpenPopup(u8('Доступно обновление##afh_update_offer'))
-    end
     imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Appearing, imgui.ImVec2(0.5, 0.5))
-    if AFH_UI.Components.BeginPopupModal(u8('Доступно обновление##afh_update_offer'), nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoCollapse) then
+    if AFH_UI.Components.BeginPopupModal(popup, nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoCollapse) then
         imgui.PushTextWrapPos(420 * settings.ui.dpi)
         imgui.Text('%s', u8('К установке: ' .. tostring(version or '')))
         if notes and #notes > 0 then
@@ -8487,7 +8482,9 @@ _main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_
         end
         imgui.PopTextWrapPos()
         if AFH_UI.Components.Button(u8('Скачать и установить'), imgui.ImVec2(220 * settings.ui.dpi, 28 * settings.ui.dpi)) then
-            if updater and updater.check and (not updater.canInstall or updater.canInstall()) then
+            if preview then
+                imgui.CloseCurrentPopup()
+            elseif updater and updater.check and (not updater.canInstall or updater.canInstall()) then
                 updater.check('install')
                 imgui.CloseCurrentPopup()
             end
@@ -8497,6 +8494,30 @@ _main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_
             imgui.CloseCurrentPopup()
         end
         AFH_UI.Components.EndPopup()
+    end
+end
+imgui.OnFrame( function() return MODULE.Main.Window[0] end, function(player) imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5)) local _main_dpi = settings.ui.dpi or 1.0 local _main_root =
+MODULE.Main._root_tab or 'home' local _main_target_w = math.min(imgui.GetIO().DisplaySize.x - 12, ((_main_root == 'home') and 590 or (_main_root == 'binder' and MODULE.Main._scanner_wide and 850 or 650)) * _main_dpi) local _main_target_h = ((_main_root == 'home') and 370 or 470) * _main_dpi MODULE.Main._window_anim_w = MODULE.Main._window_anim_w or
+_main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_target_h local _main_dt = math.max(0.001, tonumber(NIO_THEME._dt) or 0.016) MODULE.Main._window_anim_w = NIO_THEME.approach(MODULE.Main._window_anim_w, _main_target_w,
+16.0, _main_dt) MODULE.Main._window_anim_h = NIO_THEME.approach(MODULE.Main._window_anim_h, _main_target_h, 16.0, _main_dt) imgui.SetNextWindowSize(imgui.ImVec2(MODULE.Main._window_anim_w, MODULE.Main._window_anim_h), imgui.Cond.Always) AFH_UI.Components.Begin(
+'Anti-Farm Helper##main', MODULE.Main.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() do
+    local updater = _G.AFH_UPDATER
+    local actualPopup = u8('Доступно обновление##afh_update_offer')
+    local previewPopup = u8('Доступно обновление##afh_update_preview')
+    local preview = MODULE.Main.updatePreview
+    local version, notes
+    if updater then version, notes = updater.availableVersion() end
+    if version and MODULE.Main._afh_update_seen ~= version and not imgui.IsPopupOpen(previewPopup) then
+        MODULE.Main._afh_update_seen = version
+        imgui.OpenPopup(actualPopup)
+    end
+    NIO.drawUpdateOffer(actualPopup, version, notes, false)
+    if preview then
+        if preview.pending and not imgui.IsPopupOpen(actualPopup) then
+            preview.pending = false
+            imgui.OpenPopup(previewPopup)
+        end
+        NIO.drawUpdateOffer(previewPopup, preview.version, preview.notes, true)
     end
 end if AFH_UI.Components.BeginTabBar(u8'Привет!') then if AFH_UI.Components.BeginTabItem(fa.HOUSE..u8' Главная') then MODULE.Main._root_tab = 'home' NIO.Stats.requestHome() NIO_SIMPLE_UI.
 draw_tab_accent() local S = settings.ui.dpi or 1.0 if imgui.BeginChild('##nio_profile_compact', imgui.ImVec2(0, 0), false) then NIO_SIMPLE_UI.profile_header(nioSafeU8(modules.player.data.nick or '-')) NIO_SIMPLE_UI.profile_row(
@@ -8766,6 +8787,10 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
         if AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
             AFH_ADDONS.manage('chat_filter', 'Chat Cliner')
             if NIO.chatFilter then NIO.chatFilter.draw() else AFH_ADDONS.draw('chat_filter') end
+            imgui.EndTabItem()
+        end
+        if NIO.garoHack and AFH_UI.Components.BeginTabItem('GaroHack') then
+            NIO.garoHack.draw()
             imgui.EndTabItem()
         end
         AFH_UI.Components.EndTabBar()

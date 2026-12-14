@@ -2,7 +2,7 @@
 
 Помощник для Arizona RP под Windows и MoonLoader. В основном скрипте доступны меню помощника, биндер и таймеры Обреза и Траксы. Напоминалка, большая карта, фильтр чата и Ultimate Genrl устанавливаются по желанию.
 
-**[Скачать Anti-Farm-Helper.lua](https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua)** · [Релизы](https://github.com/hhwk/Anti-Farm/releases) · [Что изменилось в 1.8.0](CHANGELOG.md)
+**[Скачать Anti-Farm-Helper.lua](https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua)** · [Релизы](https://github.com/hhwk/Anti-Farm/releases) · [Что изменилось в 1.8.1](CHANGELOG.md)
 
 ## Установка
 
@@ -12,7 +12,7 @@
 
 Для первоначальной установки достаточно одного файла Anti-Farm. Настройки помощника сохраняются в `moonloader/Anti-Farm Helper/`.
 
-## Что нового в 1.8.0
+## Что нового в 1.8.1
 
 - Настройте действие `/quikgun m4 100` в PieMenu для быстрого выбора оружия и количества патронов. [Памятка по /quikgun](docs/QuickGun.md)
 - Именные напоминания в Reminder сохраняются после выхода из игры.

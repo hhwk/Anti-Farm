@@ -1,7 +1,7 @@
 {
-  "version": "1.8.0",
+  "version": "1.8.1",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "c110ec8564e9a2f46c473567b6d2fde9a073dbd3112cc76db2c9384201f147da",
+  "sha256": "7aacbc53dea183949b394d4189e2f4f389a9ef7ecc5a3a252347af173e011a31",
   "changelog": "В Reminder можно создать напоминание по имени и времени. Оно сохранится после выхода из игры.\nУстановленные дополнения можно обновить вместе с ядром или отдельно от него.\nДобавлена команда /quikgun для PieMenu и звуковой модуль Ultimate Genrl.",
   "addons": {
     "chat_filter": {
