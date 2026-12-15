@@ -2,7 +2,7 @@
 
 Помощник для Arizona RP под Windows и MoonLoader. В основном скрипте доступны меню помощника, биндер и таймеры Обреза и Траксы. Напоминалка, большая карта, фильтр чата, Ultimate Genrl и Graffiti Helper устанавливаются по желанию.
 
-**[Скачать Anti-Farm-Helper.lua](https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua)** · [Релизы](https://github.com/hhwk/Anti-Farm/releases) · [Что изменилось в 1.8.2](CHANGELOG.md)
+**[Скачать Anti-Farm-Helper.lua](https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua)** · [Релизы](https://github.com/hhwk/Anti-Farm/releases) · [Что изменилось в 1.8.3](CHANGELOG.md)
 
 ## Установка
 

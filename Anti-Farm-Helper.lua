@@ -255,7 +255,7 @@ script_name("Anti-Farm Helper") script_description("Anti-Farm Helper") script_au
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.2'
+    local AFH_UPDATE_VERSION = '1.8.3'
     local UPDATE_HOST = 'raw.githubusercontent.com'
     local UPDATE_PATH = '/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua'
     local UPDATE_MAX_BYTES = 12 * 1024 * 1024
@@ -710,7 +710,7 @@ function T.ui()
     return ui
 end
 local presetValues = {
-    {'minimum', 'Минимальный', {false, 0.045, 0.84, 0, false, 0, false, false, false, 100, 0, 0.8}},
+    {'minimum', 'Минимальный', {false, 0.045, 0.84, 0, false, 0, false, false, false, 100, 0.65, 0.8}},
     {'medium', 'Среднее', {true, 0.035, 0.75, 0.60, false, 0, false, true, true, 96, 5.5, 1}},
     {'maximum', 'Максимальный', {true, 0.045, 0.95, 1.65, true, 14, true, true, true, 92, 8, 1.18}},
     {'custom', 'Пользовательский'}
@@ -778,7 +778,7 @@ function T.draw_design_details(encode, save)
         if AFH_UI.Components.Checkbox(encode(label), v) then ui[field] = v[0]; T.apply_style(); save() end
     end
     local function slider(field, label, default, min, max)
-        local v = imgui.new.float(tonumber(ui[field]) or default)
+        local v = imgui.new.float(math.max(min, math.min(max, tonumber(ui[field]) or default)))
         if AFH_UI.Components.SliderFloat(encode(label), v, min, max, '%.2f') then
             ui[field] = v[0]
             T.apply_style()
@@ -788,7 +788,7 @@ function T.draw_design_details(encode, save)
     toggle('design_animate', 'Плавная анимация')
     toggle('design_glass', 'Стеклянные блики')
     slider('rgb_glow', 'Яркость свечения', 1.15, 0, 1.8)
-    slider('design_rounding', 'Скругление', 5.5, 0, 16)
+    slider('design_rounding', 'Скругление', 5.5, 0.65, 16)
     slider('design_spacing', 'Отступы элементов', 1, 0.65, 1.6)
     if imgui.CollapsingHeader(encode('Цвета интерфейса')) then
         for _, entry in ipairs(paletteLabels) do
@@ -809,7 +809,8 @@ function T.draw_design_details(encode, save)
         end
     end
 end
-function T.dpi() return tonumber(T.ui().dpi) or 1.0 end
+T.max_dpi = 1.65
+function T.dpi() return math.min(T.max_dpi, tonumber(T.ui().dpi) or 1.0) end
 function T.px(value) return math.floor((tonumber(value) or 0.0) + 0.5) end
 function T.v2(x, y) return imgui.ImVec2(T.px(x), T.px(y)) end
 AFH_UI.Layout.dpi = T.dpi
@@ -1531,7 +1532,7 @@ function T.apply_style()
         } or default
     end
     local P, S = T.P, T.dpi()
-    local radius = math.max(0, math.min(16, tonumber(ui.design_rounding) or 5.5))
+    local radius = math.max(0.65, math.min(16, tonumber(ui.design_rounding) or 5.5))
     local gap = math.max(0.65, math.min(1.60, tonumber(ui.design_spacing) or 1))
     T.window_radius = radius
     style.WindowRounding = radius
@@ -4169,7 +4170,11 @@ tonumber(rest) if v then cfg.max_visible = math.max(1, math.min(8, math.floor(v)
 end do local orig = rawget(_G, '__nio_orig_sampAddChatMessage') or sampAddChatMessage rawset(_G, '__nio_orig_sampAddChatMessage', orig) NIO.Notify.orig_chat = orig function sampAddChatMessage(text, color) if type(text) == 'string' and NIO.Notify.
 enabled() then local ok, toasted = pcall(NIO.Notify.fromChat, text) if ok and toasted and settings.notify.keep_chat == false then return end end return orig(text, color) end end if not settings.ui.auto_dpi then print(
 'Автоматическое определение DPI интерфейса...') if IS_MOBILE then settings.ui.dpi = MONET_DPI_SCALE else local width_scale = sizeX / 1366 local height_scale = sizeY / 768 settings.ui.dpi = (width_scale + height_scale) / 2 end settings.ui.auto_dpi =
-true settings.ui.dpi = tonumber(string.format('%.3f', settings.ui.dpi)) print('DPI интерфейса: ' .. settings.ui.dpi) save_settings() end local modules = { player = { name = 'Игрок', path = config_dir .. "/Player.json", data = { nick = '',
+true settings.ui.dpi = tonumber(string.format('%.3f', NIO_THEME.dpi())) print('DPI интерфейса: ' .. settings.ui.dpi) save_settings()
+elseif tonumber(settings.ui.dpi) and tonumber(settings.ui.dpi) > NIO_THEME.max_dpi then
+    settings.ui.dpi = NIO_THEME.max_dpi
+    save_settings()
+end local modules = { player = { name = 'Игрок', path = config_dir .. "/Player.json", data = { nick = '',
 name_surname = '', sex = 'Мужчина', fraction = 'none', fraction_tag = '', swat_uniform_active = false, swat_base_fraction_tag = '', fraction_rank = '', fraction_rank_number = 0, accent = '[Иностранный акцент]:' } }, departament = { name = 'Рация Департамента', path = config_dir .. "/Departament.json", data
 = { anti_skobki = false, dep_fm = '-', dep_tag1 = '', dep_tag2 = '[Всем]', dep_tags = { "[Всем]", "[Похитители]", "[Терористы]", "[Диспетчер]", 'skip', "[МЮ]", "[Мин.Юст.]", "[ЛСПД]", "[СФПД]", "[ЛВПД]", "[РКШД]", "[СВАТ]", "[ФБР]", 'skip', "[МО]",
 "[Мин.Обороны]", "[ЛСа]", "[СФа]", "[ТСР]", 'skip', "[МЗ]", "[МЗП]", "[Мин.Здрав.]", "[ЛСМЦ]", "[СФМЦ]", "[ЛВМЦ]", "[ДМЦ]", "[ПД]", 'skip', "[ЦА]", "[ЦЛ]", "[СК]", "[Пра-во]", "[Губернатор]", "[Прокурор]", "[Cудья]", 'skip', "[СМИ]", "[СМИ ЛС]",
@@ -9037,13 +9042,13 @@ settings.ui.dpi) if AFH_UI.Components.SliderFloat(u8('Скорость RGB'), cfg.speed,
 saturation, 0.0, 1.0, '%.2f') then settings.ui.rgb_saturation = cfg.saturation[0] end if imgui.IsItemDeactivatedAfterEdit() then save_settings() end if AFH_UI.Components.SliderInt(u8('Плотность фона'), MODULE.Main.slider.transparent, 10, 100) then settings.ui.
 transparent = MODULE.Main.slider.transparent[0] NIO_THEME.apply_style() end if imgui.IsItemDeactivatedAfterEdit() then save_settings() end if NIO_THEME.blur_ui() then save_settings() end if AFH_UI.Components.ColorEdit3(u8('Цвет сообщений'), MODULE.Main.msgcolor, imgui.ColorEditFlags.NoInputs) then local r, g,
 b = MODULE.Main.msgcolor[0] * 255, MODULE.Main.msgcolor[1] * 255, MODULE.Main.msgcolor[2] * 255 settings.ui.message_color = join_argb(0, r, g, b) message_color = '0x' .. argbToHexWithoutAlpha(0, r, g, b) message_color_hex = '{' ..
-argbToHexWithoutAlpha(0, r, g, b) .. '}' save_settings() end imgui.Separator() AFH_UI.Components.SliderFloat(u8('Масштаб'), MODULE.Main.slider.dpi, 0.5, 3, '%.2f') imgui.PopItemWidth() if settings.ui.dpi ~= tonumber(string.format('%.3f', MODULE.Main.slider.dpi[0
+argbToHexWithoutAlpha(0, r, g, b) .. '}' save_settings() end imgui.Separator() AFH_UI.Components.SliderFloat(u8('Масштаб'), MODULE.Main.slider.dpi, 0.5, NIO_THEME.max_dpi, '%.2f') imgui.PopItemWidth() if settings.ui.dpi ~= tonumber(string.format('%.3f', MODULE.Main.slider.dpi[0
 ])) then if AFH_UI.Components.Button(u8('Применить масштаб')) then imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##change_size') end end imgui.TextWrapped(u8(
 'Шрифт создаётся заново под выбранный масштаб. Размытие и растягивание текста не используются.')) imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.TRIANGLE_EXCLAMATION
 .. u8' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##change_size', _, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then change_dpi() imgui.CenterText(u8'Вы действительно хотите изменить размер интерфейса хелпера?') imgui.CenterText(u8('Текущий размер ') .. settings.ui.dpi .. u8(', а выбранный новый ') .. string.format('%.3f', MODULE.Main.slider.dpi[0])) local size_text = (settings.ui.dpi < MODULE.Main.slider.dpi[0]) and 'большой' or 'мелкий' imgui.CenterColorText(imgui.ImVec4(
 1, 0, 0, 1), u8('Если интерфейс станет слишком ') .. nioUiUtf8(size_text) .. u8(', используйте /fixsize')) imgui.Separator() imgui.CenterText(u8('Если менюшки "плавают" по экрану, подбирайте другой размер')) imgui.Separator() if AFH_UI.Components.Button(fa.
 CIRCLE_XMARK .. u8' Отмена##change_size', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then MODULE.Main.slider.dpi[0] = settings.ui.dpi imgui.CloseCurrentPopup() end imgui.SameLine() if AFH_UI.Components.Button(fa.CIRCLE_ARROW_RIGHT .. u8
-' Да, изменить##change_size', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then local new_dpi = tonumber(string.format('%.3f', MODULE.Main.slider.dpi[0])) if IS_MOBILE and new_dpi < MONET_DPI_SCALE then sampAddChatMessage(
+' Да, изменить##change_size', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then local new_dpi = math.min(NIO_THEME.max_dpi, tonumber(string.format('%.3f', MODULE.Main.slider.dpi[0]))) if IS_MOBILE and new_dpi < MONET_DPI_SCALE then sampAddChatMessage(
 '[Anti-Farm Helper] {ffffff}Для вашего дисплея нельзя сделать размер меньше ' .. MONET_DPI_SCALE, message_color) imgui.CloseCurrentPopup() else settings.ui.dpi = new_dpi save_settings() sampAddChatMessage(
 '[Anti-Farm Helper] {ffffff}Если интерфейс будет слишком ' .. size_text .. ', то используйте команду ' .. message_color_hex .. '/fixsize', message_color) sampAddChatMessage(
 '[Anti-Farm Helper] {ffffff}Перезагрузка скрипта для изменения размера интерфейса...', message_color) reload_script = true thisScript():reload() end end AFH_UI.Components.End() end
@@ -9174,14 +9179,19 @@ ui.dpi), imgui.InputTextFlags.CallbackAlways + imgui.InputTextFlags.CallbackComp
 NoResize + imgui.WindowFlags.NoScrollbar) then imgui.PushItemWidth(250 * settings.ui.dpi) AFH_UI.Components.SliderFloat(u8'##waiting', MODULE.Binder.waiting_slider, 0.01, 5.0, '%.2f s') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8
 ' Отмена##binder_wait_menu', imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then MODULE.Binder.waiting_slider = imgui.new.float(tonumber(MODULE.Binder.data.change_waiting)) imgui.CloseCurrentPopup() end imgui.SameLine() if AFH_UI.Components.Button(fa.FLOPPY_DISK ..
 u8' Сохранить##binder_wait_menu', imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then imgui.CloseCurrentPopup() end AFH_UI.Components.End() end imgui.SameLine() if AFH_UI.Components.Button(fa.TAGS .. u8' Теги##binder_tags', imgui.ImVec2(imgui.GetMiddleButtonX(IS_MOBILE and 4
-or 5), 0)) then imgui.OpenPopup(fa.TAGS .. u8' Теги для использования в биндере ' .. fa.TAGS) end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.TAGS .. u8
-' Теги для использования в биндере ' .. fa.TAGS, _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then if imgui.BeginChild("taglist", imgui.ImVec2(0, 361 * settings.ui.
-dpi), true) then imgui.Columns(3, "tags_columns", true) imgui.Text(u8"Тег") imgui.NextColumn() imgui.Text(u8"Описание тега") imgui.NextColumn() imgui.Text(u8"Результат использования тега") imgui.NextColumn() imgui.Columns(1) imgui.Separator() imgui.
-BulletText(u8("Взаимодействие с биндером")) imgui.Separator() imgui.Columns(3, "tags_columns", true) if AFH_UI.Components.Selectable("{pause}") then insert_to_cursor("{pause}", MODULE.Binder.input_text) imgui.CloseCurrentPopup() end imgui.NextColumn() imgui.Text(u8('Поставить команду на паузу')) imgui.NextColumn() imgui.Text(u8('Менюшка паузы команды')) imgui.NextColumn() imgui.Columns(1) imgui.Columns(3, "tags_columns", true) if AFH_UI.Components.Selectable("{wait(5000)}") then insert_to_cursor("{wait(5000)}", MODULE.
-Binder.input_text) imgui.CloseCurrentPopup() end imgui.NextColumn() imgui.Text(u8('Доп.кастомная задержка')) imgui.NextColumn() imgui.Text(u8('Вместо 5000 любое время в МС')) imgui.NextColumn() imgui.Columns(1) local last_category = nil for _, tag in
+or 5), 0)) then imgui.OpenPopup(fa.TAGS .. u8' Теги для использования в биндере ' .. fa.TAGS) end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+imgui.SetNextWindowSize(imgui.ImVec2(math.min(720 * settings.ui.dpi, sizeX * 0.94),
+    math.min(435 * settings.ui.dpi, sizeY * 0.92)), imgui.Cond.Always)
+ if AFH_UI.Components.BeginPopupModal(fa.TAGS .. u8
+' Теги для использования в биндере ' .. fa.TAGS, _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then local footer = imgui.GetFrameHeightWithSpacing() + imgui.GetStyle().ItemSpacing.y * 3
+if imgui.BeginChild("taglist", imgui.ImVec2(0, math.max(1, imgui.GetContentRegionAvail().y - footer)), true) then imgui.Columns(3, "tags_columns", true) imgui.TextWrapped(u8"Тег") imgui.NextColumn() imgui.TextWrapped(u8"Описание тега") imgui.NextColumn() imgui.TextWrapped(u8"Результат использования тега") imgui.NextColumn() imgui.Columns(1) imgui.Separator() imgui.
+BulletText(u8("Взаимодействие с биндером")) imgui.Separator() imgui.Columns(3, "tags_columns", true) if AFH_UI.Components.Selectable("{pause}") then insert_to_cursor("{pause}", MODULE.Binder.input_text) imgui.CloseCurrentPopup() end imgui.NextColumn() imgui.TextWrapped(u8('Поставить команду на паузу')) imgui.NextColumn() imgui.TextWrapped(u8('Менюшка паузы команды')) imgui.NextColumn() imgui.Columns(1) imgui.Columns(3, "tags_columns", true) if AFH_UI.Components.Selectable("{wait(5000)}") then insert_to_cursor("{wait(5000)}", MODULE.
+Binder.input_text) imgui.CloseCurrentPopup() end imgui.NextColumn() imgui.TextWrapped(u8('Доп.кастомная задержка')) imgui.NextColumn() imgui.TextWrapped(u8('Вместо 5000 любое время в МС')) imgui.NextColumn() imgui.Columns(1) local last_category = nil for _, tag in
 ipairs(MODULE.Binder.tags) do if tag.category ~= last_category then imgui.Columns(1) imgui.Separator() imgui.BulletText(nioUiUtf8(tag.category)) imgui.Separator() imgui.Columns(3, "tags_columns", true) last_category = tag.category end if imgui.
-Selectable("{" .. tag.key .. "}") then insert_to_cursor("{" .. tag.key .. "}", MODULE.Binder.input_text) imgui.CloseCurrentPopup() end imgui.NextColumn() imgui.Text(nioUiUtf8(tag.description)) imgui.NextColumn() local example = "" if tag.func then
-local ok, result = pcall(tag.func) if ok and result then example = tostring(result) end end imgui.Text(nioUiUtf8(example)) imgui.NextColumn() end imgui.Columns(1) imgui.EndChild() end imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Закрыть',
+Selectable("{" .. tag.key .. "}") then insert_to_cursor("{" .. tag.key .. "}", MODULE.Binder.input_text) imgui.CloseCurrentPopup() end imgui.NextColumn() imgui.TextWrapped(nioUiUtf8(tag.description)) imgui.NextColumn() local example = "" if tag.func then
+local ok, result = pcall(tag.func) if ok and result then example = tostring(result) end end imgui.TextWrapped(nioUiUtf8(example)) imgui.NextColumn() end imgui.Columns(1) end
+imgui.EndChild()
+imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Закрыть',
 imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then imgui.CloseCurrentPopup() end AFH_UI.Components.End() end if not IS_MOBILE then imgui.SameLine() if AFH_UI.Components.Button(fa.KEYBOARD .. u8' Забиндить##binder_bind', imgui.ImVec2(imgui.GetMiddleButtonX(IS_MOBILE and 4 or 5
 ), 0)) then if hotkey_ok then if hotkey.HotKeyIsEdit ~= nil then hotkey.HotKeyIsEdit = nil end imgui.OpenPopup(fa.KEYBOARD .. u8' Бинд для команды /' .. MODULE.Binder.data.change_cmd) else sampAddChatMessage(
 '[Anti-Farm Helper] {ffffff}Данная функция недоступна, у вас отсуствуют файлы библиотеки mimgui_hotkeys!', message_color) end end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.KEYBOARD .. u8' Бинд для команды /' .. MODULE.Binder.data.change_cmd, _, imgui.WindowFlags.
