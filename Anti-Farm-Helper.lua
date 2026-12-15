@@ -255,7 +255,7 @@ script_name("Anti-Farm Helper") script_description("Anti-Farm Helper") script_au
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.1'
+    local AFH_UPDATE_VERSION = '1.8.2'
     local UPDATE_HOST = 'raw.githubusercontent.com'
     local UPDATE_PATH = '/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua'
     local UPDATE_MAX_BYTES = 12 * 1024 * 1024
@@ -421,7 +421,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     local offer
     local addons = {
         {'reminder', 'Reminder'}, {'fast_map', 'Fast Map'}, {'chat_filter', 'Chat Cliner'},
-        {'ultimate_genrl', 'Ultimate Genrl'}
+        {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}
     }
     local function addonEntry(manifest, id)
         local entry = type(manifest.addons) == 'table' and manifest.addons[id]
@@ -697,6 +697,8 @@ T._dt = T._dt or 0.016 T._now = T._now or os.clock() T._fc = T._fc or -1 T._rgb_
 T.stack = T.stack or {} T.tabstack = T.tabstack or {} T.tabs = T.tabs or {} T.btn = T.btn or {} T.rows = T.rows or {} T.control_states = T.control_states or {} T.list_states = T.list_states or {} T._bp = T._bp or {} T._bc = T._bc or {}
 -- Deep graphite palette (raises neon contrast)
 T.P = { title = {0.042, 0.048, 0.064}, window = {0.054, 0.062, 0.082}, child = {0.092, 0.104, 0.134}, popup = {0.062, 0.071, 0.094}, frame = {0.108, 0.122, 0.156}, frame_h = {0.152, 0.171, 0.216}, frame_a = {0.186, 0.208, 0.262}, button = {0.102, 0.115, 0.148}, button_h = {0.162, 0.182, 0.232}, button_a = {0.196, 0.220, 0.276}, border = {0.262, 0.294, 0.356}, text = {0.970, 0.973, 0.980}, muted = {0.625, 0.642, 0.675}, static = {0.580, 0.740, 0.960} }
+T.default_palette = {}
+for key, value in pairs(T.P) do T.default_palette[key] = value end
 T.RC = 15
 T.window_radius = 5.5
 T._outline_glow_layers = {{12.0,0.006},{8.5,0.012},{6.0,0.024},{4.2,0.042},{2.8,0.072},{1.9,0.115}}
@@ -706,6 +708,106 @@ function T.ui()
     local ui = (type(s) == 'table' and type(s.ui) == 'table') and s.ui or T._ui_good or {} if next(ui) ~= nil then T._ui_good = ui end
     T._ui_cache, T._ui_cache_frame = ui, T._fc
     return ui
+end
+local presetValues = {
+    {'minimum', 'Минимальный', {false, 0.045, 0.84, 0, false, 0, false, false, false, 100, 0, 0.8}},
+    {'medium', 'Среднее', {true, 0.035, 0.75, 0.60, false, 0, false, true, true, 96, 5.5, 1}},
+    {'maximum', 'Максимальный', {true, 0.045, 0.95, 1.65, true, 14, true, true, true, 92, 8, 1.18}},
+    {'custom', 'Пользовательский'}
+}
+local designFields = {'rgb_enabled','rgb_speed','rgb_saturation','rgb_glow','blur','blur_radius',
+    'glass_refraction','design_glass','design_animate','transparent','design_rounding','design_spacing'}
+local designDefaults = {true,0.045,0.84,1.15,true,8,true,true,true,96,5.5,1}
+T.design_presets = presetValues
+-- Older settings kept the custom palette in design_colors even while another preset was active.
+local function migrateDesign(ui)
+    if type(ui.design_profiles) == 'table' then return end
+    ui.design_profiles = {}
+    if ui.design_preset and ui.design_preset ~= 'custom' then
+        local custom = type(ui.design_custom) == 'table' and ui.design_custom or {}
+        custom.design_colors = ui.design_colors
+        ui.design_profiles.custom = custom
+        ui.design_colors = nil
+    end
+    ui.design_custom = nil
+end
+
+function T.set_design_preset(key)
+    local ui = T.ui()
+    local current = ui.design_preset or 'custom'
+    if current == key then return false end
+    for _, preset in ipairs(presetValues) do
+        if key == preset[1] then
+            migrateDesign(ui)
+            local snapshot = {design_colors = ui.design_colors, message_color = ui.message_color}
+            for i, field in ipairs(designFields) do
+                snapshot[field] = ui[field]
+                if snapshot[field] == nil then snapshot[field] = designDefaults[i] end
+            end
+            ui.design_profiles[current] = snapshot
+            local saved = ui.design_profiles[key]
+            if type(saved) ~= 'table' then saved = {} end
+            local defaults = preset[3] or designDefaults
+            for i, field in ipairs(designFields) do
+                local value = saved[field]
+                if value == nil then value = defaults[i] end
+                ui[field] = value
+            end
+            ui.design_colors = saved.design_colors
+            ui.message_color = tonumber(saved.message_color) or 40703
+            ui.design_profiles[key] = nil
+            ui.design_preset = key
+            T._glass_toggle, T._bui_on, T._bui_r = nil, nil, nil
+            T.apply_style()
+            return true
+        end
+    end
+    return false
+end
+
+local paletteLabels = {
+    {'title','Заголовок'}, {'window','Фон окна'}, {'child','Внутренние панели'}, {'popup','Всплывающие окна'},
+    {'frame','Поля'}, {'frame_h','Поля при наведении'}, {'frame_a','Активные поля'},
+    {'button','Кнопки'}, {'button_h','Кнопки при наведении'}, {'button_a','Нажатые кнопки'},
+    {'border','Рамки'}, {'text','Текст'}, {'muted','Второстепенный текст'}, {'static','Акцент без RGB'}
+}
+function T.draw_design_details(encode, save)
+    local ui = T.ui()
+    local function toggle(field, label)
+        local v = imgui.new.bool(ui[field] ~= false)
+        if AFH_UI.Components.Checkbox(encode(label), v) then ui[field] = v[0]; T.apply_style(); save() end
+    end
+    local function slider(field, label, default, min, max)
+        local v = imgui.new.float(tonumber(ui[field]) or default)
+        if AFH_UI.Components.SliderFloat(encode(label), v, min, max, '%.2f') then
+            ui[field] = v[0]
+            T.apply_style()
+        end
+        if imgui.IsItemDeactivatedAfterEdit() then save() end
+    end
+    toggle('design_animate', 'Плавная анимация')
+    toggle('design_glass', 'Стеклянные блики')
+    slider('rgb_glow', 'Яркость свечения', 1.15, 0, 1.8)
+    slider('design_rounding', 'Скругление', 5.5, 0, 16)
+    slider('design_spacing', 'Отступы элементов', 1, 0.65, 1.6)
+    if imgui.CollapsingHeader(encode('Цвета интерфейса')) then
+        for _, entry in ipairs(paletteLabels) do
+            local key, label = entry[1], entry[2]
+            local color = T.P[key]
+            local v = imgui.new.float[3](color[1],color[2],color[3])
+            if AFH_UI.Components.ColorEdit3(encode(label), v, imgui.ColorEditFlags.NoInputs) then
+                if type(ui.design_colors) ~= 'table' then ui.design_colors = {} end
+                ui.design_colors[key] = {v[0],v[1],v[2]}
+                T.apply_style()
+            end
+            if imgui.IsItemDeactivatedAfterEdit() then save() end
+        end
+        if AFH_UI.Components.Button(encode('Сбросить цвета интерфейса')) then
+            ui.design_colors = nil
+            T.apply_style()
+            save()
+        end
+    end
 end
 function T.dpi() return tonumber(T.ui().dpi) or 1.0 end
 function T.px(value) return math.floor((tonumber(value) or 0.0) + 0.5) end
@@ -724,7 +826,7 @@ function T.clamp01(t) t = tonumber(t) or 0.0; if t < 0 then return 0.0 elseif t 
 function T.smooth(t) t = T.clamp01(t); return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) end
 function T.ease_out(t) t = 1.0 - T.clamp01(t); return 1.0 - t * t * t * t end
 function T.ease_in(t) t = T.clamp01(t); return t * t * t end
-function T.approach(cur, target, speed, dt) return cur + (target - cur) * (1.0 - math.exp(-(speed or 12.0) * (dt or T._dt))) end
+function T.approach(cur, target, speed, dt) if T.ui().design_animate == false then return target end return cur + (target - cur) * (1.0 - math.exp(-(speed or 12.0) * (dt or T._dt))) end
 function T.hsv(h, s, v) h = h - math.floor(h) local i = math.floor(h * 6.0) local f = h * 6.0 - i local p = v * (1.0 - s) local q = v * (1.0 - f * s) local t = v * (1.0 - (1.0 - f) * s) i = i % 6 if i == 0 then return v, t, p elseif i == 1 then return q, v, p elseif i == 2 then return p, v, t elseif i == 3 then return p, q, v elseif i == 4 then return t, p, v end return v, p, q end
 function T.phase() local cached = tonumber(T._frame_phase) if cached ~= nil then return cached end return (((tonumber(T._now) or os.clock()) * T.speed()) % 1.0) end
 function T.breath_alpha() if not T.rgb_on() then return 1.0 end local now = tonumber(T._now) or os.clock() local b1 = math.sin(now * math.pi * 0.68) local b2 = math.sin(now * math.pi * 0.31) return 0.86 + 0.14 * (0.5 + 0.5 * (0.70 * b1 + 0.30 * b2)) end
@@ -1035,6 +1137,14 @@ function T.draw_jopa_border(dl,x,y,w,h,alpha,line_y,draw_title_line,cycle_key,ro
     if not dl or type(dl.AddRectFilled)~='function' then return end
     x,y,w,h=tonumber(x) or 0,tonumber(y) or 0,tonumber(w) or 0,tonumber(h) or 0    if not (w>=2 and h>=2) then return end
     alpha=T.clamp01(alpha or 1.0)
+    if not T.rgb_on() and T.glow() == 0 then
+        local v = imgui.ImVec2
+        dl:AddRect(v(x,y), v(x+w,y+h), T.col(T.P.border, alpha * 0.8), rounding or 0, T.RC, 1)
+        if draw_title_line and line_y then
+            dl:AddLine(v(x,line_y), v(x+w,line_y), T.col(T.P.border, alpha * 0.65), 1)
+        end
+        return
+    end
     local now=tonumber(T._now) or os.clock(); local t=T.phase()
     local radius=math.max(0,math.min(tonumber(rounding) or 0,w*0.5-1,h*0.5-1))
     if radius<=0.5 then radius=0 end
@@ -1409,9 +1519,36 @@ function T.update_accent()
 end
 function T.apply_style()
     local style = imgui.GetStyle() if not style then return end
-    local P = T.P local S = T.dpi()
-    style.WindowRounding = T.window_radius style.ChildRounding = T.window_radius style.FrameRounding = 4.5 style.PopupRounding = T.window_radius style.ScrollbarRounding = 5.0 style.GrabRounding = 5.0 style.TabRounding = 5.0 style.WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
-    style.WindowPadding = T.v2(7 * S, 6 * S) style.FramePadding = T.v2(6 * S, 4 * S) style.ItemSpacing = T.v2(5 * S, 4 * S) style.ItemInnerSpacing = T.v2(5 * S, 4 * S) style.IndentSpacing = T.px(13 * S) style.ScrollbarSize = math.max(7, T.px(8 * S)) style.GrabMinSize = math.max(9, T.px(11 * S))
+    local ui = T.ui()
+    migrateDesign(ui)
+    local palette = ui.design_colors
+    for key, default in pairs(T.default_palette) do
+        local custom = type(palette) == 'table' and palette[key]
+        T.P[key] = type(custom) == 'table' and {
+            T.clamp01(tonumber(custom[1]) or default[1]),
+            T.clamp01(tonumber(custom[2]) or default[2]),
+            T.clamp01(tonumber(custom[3]) or default[3])
+        } or default
+    end
+    local P, S = T.P, T.dpi()
+    local radius = math.max(0, math.min(16, tonumber(ui.design_rounding) or 5.5))
+    local gap = math.max(0.65, math.min(1.60, tonumber(ui.design_spacing) or 1))
+    T.window_radius = radius
+    style.WindowRounding = radius
+    style.ChildRounding = radius
+    style.FrameRounding = radius * 0.82
+    style.PopupRounding = radius
+    style.ScrollbarRounding = radius
+    style.GrabRounding = radius
+    style.TabRounding = radius
+    style.WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
+    style.WindowPadding = T.v2(7 * S * gap, 6 * S * gap)
+    style.FramePadding = T.v2(6 * S * gap, 4 * S * gap)
+    style.ItemSpacing = T.v2(5 * S * gap, 4 * S * gap)
+    style.ItemInnerSpacing = T.v2(5 * S * gap, 4 * S * gap)
+    style.IndentSpacing = T.px(13 * S)
+    style.ScrollbarSize = math.max(7, T.px(8 * S))
+    style.GrabMinSize = math.max(9, T.px(11 * S))
     style.WindowBorderSize = 0.85 style.ChildBorderSize = 0.75 style.FrameBorderSize = 0.0 style.PopupBorderSize = 0.85 style.TabBorderSize = 0.0 style.ButtonTextAlign = imgui.ImVec2(0.5, 0.5) style.SelectableTextAlign = imgui.ImVec2(0.0, 0.5)
     pcall(function() style.AntiAliasedFill = true end) pcall(function() style.AntiAliasedLines = true end) pcall(function() style.AntiAliasedLinesUseTex = true end) pcall(function() style.CurveTessellationTol = 0.60 end) pcall(function() style.CircleTessellationMaxError = 0.20 end)
     local tr = math.max(10, math.min(100, tonumber(T.ui().transparent) or 96)) local wa = T.blur_active() and (0.10 + 0.50 * tr / 100.0) or (0.40 + 0.58 * tr / 100.0) local function C(c, a) return imgui.ImVec4(c[1], c[2], c[3], a or 1.0) end
@@ -1419,6 +1556,7 @@ function T.apply_style()
     T.set_col('TitleBg', C(P.title, math.min(1.0, wa + 0.03))) T.set_col('TitleBgActive', C(P.title, math.min(1.0, wa + 0.03))) T.set_col('TitleBgCollapsed', C(P.title, 0.85)) T.set_col('MenuBarBg', C(P.title, T.surface_alpha(0.30, 0.85))) T.set_col('ScrollbarBg', imgui.ImVec4(0, 0, 0, 0)) T.set_col('ScrollbarGrab', C(P.button_h)) T.set_col('ScrollbarGrabHovered', C(P.button_a)) T.set_col('ScrollbarGrabActive', imgui.ImVec4(0.35, 0.36, 0.39, 1.0))
     T.set_col('Button', C(P.button, T.blur_active() and 0.38 or 0.70)) T.set_col('ButtonHovered', C(P.button_h)) T.set_col('ButtonActive', C(P.button_a)) T.set_col('Header', C(P.button, 0.46)) T.set_col('HeaderHovered', C(P.button_h)) T.set_col('HeaderActive', C(P.button_a)) T.set_col('Separator', C(P.border, 0.35)) T.set_col('SeparatorHovered', imgui.ImVec4(0.35, 0.36, 0.40, 0.90)) T.set_col('ResizeGrip', C(P.button, 0.40)) T.set_col('ResizeGripHovered', C(P.button_h, 0.80))
     T.set_col('Tab', C(P.window, 0.0)) T.set_col('TabHovered', C(P.button_h)) T.set_col('TabActive', C(P.window, 0.0)) T.set_col('TabUnfocused', C(P.frame, T.surface_alpha(0.24, 0.72))) T.set_col('TabUnfocusedActive', C(P.button)) T.set_col('PlotLinesHovered', imgui.ImVec4(1.0, 1.0, 1.0, 1.0)) T.set_col('PlotHistogramHovered', imgui.ImVec4(1.0, 1.0, 1.0, 1.0)) T.set_col('NavWindowingHighlight', imgui.ImVec4(1.0, 1.0, 1.0, 0.70)) T.set_col('NavWindowingDimBg', imgui.ImVec4(0.0, 0.0, 0.0, 0.45)) T.set_col('ModalWindowDimBg', imgui.ImVec4(0.0, 0.0, 0.0, 0.55))
+    T._rgb_cache = {}
     T.update_accent()
 end
 function T.flag(flags, f) if not flags or not f then return false end return bit.band(flags, f) ~= 0 end
@@ -1438,12 +1576,12 @@ function T.hud_fill(a) if not T.blur_active() then return a end local tr = math.
 function T.surface_alpha(glass, fallback)
     return T.blur_active() and glass or fallback
 end
-function T.blur_window(x, y, w, h, alpha, rounding, dl, tint)
+function T.blur_window(x, y, w, h, alpha, rounding, dl, tint, radiusOverride)
     local mb, ui = T.blur_lib(), T.ui()
-    if not mb or ui.blur == false or w < 24 or h < 16 then return end
+    if not mb or (radiusOverride == nil and ui.blur == false) or w < 24 or h < 16 then return end
     local now = os.clock()
     if now < (T._mb_retry_at or 0) then return end
-    local rad = math.max(0.0, math.min(100.0, tonumber(ui.blur_radius) or 8.0))
+    local rad = math.max(0.0, math.min(100.0, radiusOverride or tonumber(ui.blur_radius) or 8.0))
     if rad <= 0.0 then return end
     local col = math.floor(T.clamp01(alpha) * 255 + 0.5) * 16777216 + (tonumber(tint) or 0x8C8C8C)
     local ok, result = pcall(mb.applyRect, dl or imgui.GetBackgroundDrawList(), imgui.ImVec2(x, y), imgui.ImVec2(x + w, y + h), rad, col, tonumber(rounding) or 5.0, T.RC)
@@ -1619,6 +1757,7 @@ function T.refracted_edges(dl, x, y, w, h, alpha, title)
 end
 
 function T.glass_layer(dl, x, y, w, h, alpha, th, lightweight)
+    if T.ui().design_glass == false then return end
     if not dl or w < 24 or h < 16 or alpha < 0.01 then return end
     local S, V = T.dpi(), imgui.ImVec2
     local left, right = x + 2, x + w - 2
@@ -3350,7 +3489,7 @@ for _, location in ipairs({'fastmenu', 'targetai', 'scanner'}) do
 end
 NIO.Scanner.config = settings.scanner if settings.scanner.hold_version ~= 4 then settings.scanner.key=2 settings.scanner.hold_version=4 save_settings() end NIO_THEME.get_settings = function() return settings end NIO_THEME._ui_cache, NIO_THEME._ui_cache_frame = nil, nil if type(settings.ui) ~= 'table' then
 settings.ui = {} end if settings.ui.rgb_enabled == nil then settings.ui.rgb_enabled = true end if tonumber(settings.ui.rgb_speed) == nil then settings.ui.rgb_speed = 0.045 end settings.ui.rgb_speed = math.max(0.005, math.min(0.70, tonumber(settings.
-ui.rgb_speed) or 0.045)) if tonumber(settings.ui.rgb_glow) == nil then settings.ui.rgb_glow = 1.0 end if settings.ui.graphite_version ~= 47 then settings.ui.graphite_version = 47 settings.ui.transparent = 72 if settings.ui.rgb_glow == nil or settings.ui.rgb_glow == 0.6 then settings.ui.rgb_glow = 0.8 end end settings.ui.rgb_glow = math.max(0.0, math.min(1.6, tonumber(settings.ui.rgb_glow) or 1.0)) if tonumber(settings.ui.
+ui.rgb_speed) or 0.045)) if tonumber(settings.ui.rgb_glow) == nil then settings.ui.rgb_glow = 1.0 end if settings.ui.graphite_version ~= 47 then settings.ui.graphite_version = 47 settings.ui.transparent = 72 if settings.ui.rgb_glow == nil or settings.ui.rgb_glow == 0.6 then settings.ui.rgb_glow = 0.8 end end settings.ui.rgb_glow = math.max(0.0, math.min(1.8, tonumber(settings.ui.rgb_glow) or 1.0)) if tonumber(settings.ui.
 rgb_saturation) == nil then settings.ui.rgb_saturation = 0.84 end settings.ui.rgb_saturation = math.max(0.0, math.min(1.0, tonumber(settings.ui.rgb_saturation) or 0.84)) if type(settings.chase_hud) ~= 'table' then settings.chase_hud = {} end if
 settings.chase_hud.enabled == nil then settings.chase_hud.enabled = true end if settings.chase_hud.width == nil then settings.chase_hud.width = 420 end if settings.chase_hud.show_idle == nil then settings.chase_hud.show_idle = true end if settings.
 chase_hud.style_version ~= 460 then local old = tonumber(settings.chase_hud.width) or 340 if old == 320 or old == 340 or old == 408 or old == 430 then settings.chase_hud.width = 420 end settings.chase_hud.style_version = 460 pcall(save_settings) end
@@ -3831,7 +3970,82 @@ function NIO.Notify.drawSettings()
     end
 end
 
+function NIO.Notify.design(cfg)
+    local opts = type(cfg.design) == 'table' and cfg.design or {}
+    local function number(value, fallback, low, high)
+        local n = tonumber(value)
+        if not n or n ~= n then return fallback end
+        return math.max(low, math.min(high, n))
+    end
+    local function color(value, fallback)
+        if type(value) ~= 'table' then return fallback end
+        return {number(value[1], fallback[1], 0, 1), number(value[2], fallback[2], 0, 1),
+                number(value[3], fallback[3], 0, 1)}
+    end
+    return {
+        background = color(opts.background, {0.08, 0.08, 0.08}),
+        text = color(opts.text, {1, 1, 1}),
+        accent = type(opts.accent) == 'table' and color(opts.accent, {0.30, 0.68, 0.98}) or nil,
+        opacity = number(opts.opacity, nil, 0.20, 1),
+        rounding = number(opts.rounding, 0, 0, 16),
+        blur = number(opts.blur, nil, 0, 30),
+        glow = number(opts.glow, nil, 0, 1.8),
+        progress = opts.progress ~= false,
+        effects = opts.effects ~= false
+    }
+end
+
+function NIO.Notify.drawDesign()
+    local N, cfg = NIO.Notify, settings.notify
+    if type(cfg.design) ~= 'table' then cfg.design = {} end
+    local options, current = cfg.design, N.design(cfg)
+    local function toggle(label, key, initial)
+        local value = imgui.new.bool(initial)
+        if AFH_UI.Components.Checkbox(u8(label), value) then
+            options[key] = value[0]
+            save_settings()
+        end
+    end
+    local function slider(label, key, initial, low, high)
+        local value = imgui.new.float(initial)
+        if AFH_UI.Components.SliderFloat(u8(label), value, low, high, '%.2f') then options[key] = value[0] end
+        if imgui.IsItemDeactivatedAfterEdit() then save_settings() end
+    end
+    local function color(label, key, initial)
+        local value = imgui.new.float[3](initial[1], initial[2], initial[3])
+        if AFH_UI.Components.ColorEdit3(u8(label), value, imgui.ColorEditFlags.NoInputs) then
+            options[key] = {value[0],value[1],value[2]}
+        end
+        if imgui.IsItemDeactivatedAfterEdit() then save_settings() end
+    end
+    local customAccent = imgui.new.bool(current.accent ~= nil)
+    if AFH_UI.Components.Checkbox(u8('Единый цвет акцента'), customAccent) then
+        options.accent = customAccent[0] and {N.palette('info')} or nil
+        save_settings()
+    end
+    if customAccent[0] then color('Цвет акцента', 'accent', current.accent or {N.palette('info')}) end
+    color('Цвет фона', 'background', current.background)
+    color('Цвет текста', 'text', current.text)
+    slider('Плотность фона', 'opacity', current.opacity or NIO_THEME.hud_fill(0.8), 0.20, 1)
+    slider('Скругление', 'rounding', current.rounding, 0, 16)
+    slider('Размытие (0 — выкл.)', 'blur', current.blur or
+        (NIO_THEME.ui().blur ~= false and tonumber(NIO_THEME.ui().blur_radius) or 0) or 0, 0, 30)
+    slider('Свечение полосы', 'glow', current.glow or NIO_THEME.glow(), 0, 1.8)
+    toggle('Полоса времени показа', 'progress', current.progress)
+    toggle('Анимация рамки', 'effects', current.effects)
+    if AFH_UI.Components.Button(u8'Сбросить оформление уведомлений') then
+        cfg.design = nil
+        save_settings()
+    end
+    if N.enabled() and AFH_UI.Components.Button(u8'Показать пример##notify_design') then
+        N.push({kind='info', text='Так выглядит уведомление хелпера.', src='test'})
+    end
+end
+
 function NIO.Notify.draw(player) local N, T, cfg = NIO.Notify, NIO_THEME, settings.notify T.frame()
+local design = N.design(cfg)
+local bgColor, textColor = design.background, design.text
+local fill = design.opacity or T.hud_fill(0.8)
 local scale = math.max(0.55, math.min(1.50, tonumber(cfg.scale) or N.defaults.scale))
 local S = scale * T.dpi() * math.max(1.0, tonumber(T.notify_resolution_scale) or 1.0)
 local body_font = T.fonts and T.fonts.notify local icon_font = T.fonts and T.fonts.notify_icon or T.icon_font
@@ -3859,8 +4073,18 @@ local full_width, height = n.w, n.h local half_width, line_thickness = full_widt
 local window_pos_x, window_pos_y = panel_x - half_width, panel_y - height * 0.5 imgui.PushStyleVarFloat(imgui.StyleVar.Alpha, panel_t) imgui.SetNextWindowPos(imgui.ImVec2(panel_x, panel_y), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) imgui.SetNextWindowSize(imgui.ImVec2(full_width, height))
 imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0, 0, 0, 0)) imgui.PushStyleVarFloat(imgui.StyleVar.WindowBorderSize, 0.0) imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 0.0) AFH_UI.Components.Begin('##AFH_JopaNotify_' .. tostring(n.id or i), nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoSavedSettings + imgui.WindowFlags.NoFocusOnAppearing + imgui.WindowFlags.NoInputs)
 local dl, p, size = imgui.GetWindowDrawList(), imgui.GetWindowPos(), imgui.GetWindowSize() local center_x = p.x + size.x * 0.5 local half_visible = half_width * panel_t local reveal_min, reveal_max = math.floor(center_x - half_visible + 0.5), math.floor(center_x + half_visible + 0.5)
-local accent_r, accent_g, accent_b = N.palette(n.kind) local accent = imgui.GetColorU32Vec4(imgui.ImVec4(accent_r, accent_g, accent_b, panel_t)) local bg = imgui.GetColorU32Vec4(imgui.ImVec4(0.08, 0.08, 0.08, panel_t * T.hud_fill(0.80))) local text_color = imgui.GetColorU32Vec4(imgui.ImVec4(1, 1, 1, panel_t)) dl:PushClipRect(imgui.ImVec2(reveal_min, p.y), imgui.ImVec2(reveal_max, p.y + size.y), false)
-pcall(T.blur_window, reveal_min, p.y, reveal_max - reveal_min, size.y, panel_t, 0, nil, 0xD2D2D2) dl:AddRectFilled(p, imgui.ImVec2(p.x + size.x, p.y + size.y), bg, 0) dl:PopClipRect() local current_left, current_right = reveal_min, reveal_max dl:PushClipRect(imgui.ImVec2(reveal_min + line_thickness, p.y), imgui.ImVec2(reveal_max - line_thickness, p.y + size.y), false)
+local accent_r, accent_g, accent_b = N.palette(n.kind)
+if design.accent then accent_r, accent_g, accent_b = unpack(design.accent) end
+local accent = T.c32(accent_r, accent_g, accent_b, panel_t)
+local bg = T.c32(bgColor[1], bgColor[2], bgColor[3], panel_t * fill)
+local text_color = T.c32(textColor[1], textColor[2], textColor[3], panel_t)
+local radius = T.px(design.rounding * S)
+dl:PushClipRect(imgui.ImVec2(reveal_min, p.y), imgui.ImVec2(reveal_max, p.y + size.y), false)
+if design.blur ~= 0 then
+    pcall(T.blur_window, reveal_min, p.y, reveal_max - reveal_min, size.y, panel_t, radius, nil, 0xD2D2D2, design.blur)
+end
+dl:AddRectFilled(p, imgui.ImVec2(p.x + size.x, p.y + size.y), bg, radius)
+dl:PopClipRect() local current_left, current_right = reveal_min, reveal_max dl:PushClipRect(imgui.ImVec2(reveal_min + line_thickness, p.y), imgui.ImVec2(reveal_max - line_thickness, p.y + size.y), false)
 local icon_space = has_icon and T.px(35 * S) or 0 if has_icon then local icon_font = T.fonts and T.fonts.notify_icon or T.icon_font local icon_pushed = icon_font and pcall(imgui.PushFont, icon_font)
 local icon_size = imgui.CalcTextSize(n.icon) local icon_x, icon_y = T.px(line_thickness + 20 * S), (height - icon_size.y) * 0.5 dl:AddText(imgui.ImVec2(p.x + icon_x, p.y + icon_y), accent, n.icon) if icon_pushed then imgui.PopFont() end
 end local lines = n.lines or {n.full_u8 or nioUiUtf8(n.text)} local max_action_w = n.action_w or 0 local available_width = size.x - icon_space - (max_action_w > 0 and max_action_w + T.px(8 * S) or 0)
@@ -3872,7 +4096,7 @@ local V = imgui.ImVec2
 local bar_x, bar_y = p.x + line_thickness, p.y + size.y - math.max(1, T.px(3 * S))
 local bar_w = math.max(0, size.x - line_thickness * 2)
 local track_left, track_right = reveal_min + line_thickness, reveal_max - line_thickness
-if track_right > track_left and bar_w > 0 then
+if design.progress and track_right > track_left and bar_w > 0 then
     dl:PushClipRect(V(track_left, p.y), V(track_right, p.y + size.y), false)
     dl:AddRectFilled(V(bar_x, bar_y), V(bar_x + bar_w, p.y + size.y), T.c32(0.20, 0.20, 0.20, panel_t * 0.50))
     local filled = bar_w * progress
@@ -3880,7 +4104,7 @@ if track_right > track_left and bar_w > 0 then
         local tip = math.min(filled, 24 * S)
         local split = bar_x + filled - tip
         local bar_end = bar_x + filled
-        local glow = T.glow()
+        local glow = design.glow or T.glow()
         if glow > 0.005 then
             local bright, clear = T._bp, T._bc
             T.bloom_fill(bright, accent_r, accent_g, accent_b, panel_t * glow * 0.24, T.BW2)
@@ -3896,8 +4120,10 @@ if track_right > track_left and bar_w > 0 then
     dl:PopClipRect()
 end
 dl:PushClipRect(V(reveal_min, p.y), V(reveal_max, p.y + size.y), false)
-T.draw_notify_runner_pair(dl, p.x, p.y, size.x, panel_t, S, accent_r, accent_g, accent_b)
-T.draw_notify_side_rails(dl, current_left, p.y, current_right, p.y + size.y, S, panel_t, accent_r, accent_g, accent_b)
+if design.effects then
+    T.draw_notify_runner_pair(dl, p.x, p.y, size.x, panel_t, S, accent_r, accent_g, accent_b)
+    T.draw_notify_side_rails(dl, current_left, p.y, current_right, p.y + size.y, S, panel_t, accent_r, accent_g, accent_b)
+end
 dl:PopClipRect()
  local is_hovered = mouse.x >= p.x and mouse.x <= p.x + size.x and mouse.y >= p.y and mouse.y <= p.y + size.y if is_hovered and clicked_right then
 if n.showCopy and not n.copyClosing then n.copyClosing, n.copyStart, n.copyCloseFrom = true, now, n.copyAlpha or 0.0 else n.showCopy, n.copyStart, n.copyClosing, n.copyCloseFrom, n.textCopied = true, now, false, 1.0, false end end if is_hovered and clicked_left and n._action_rect and mouse.x >= n._action_rect[1] and mouse.x <= n._action_rect[3] and mouse.y >= n._action_rect[2] and mouse.y <= n._action_rect[4] then
@@ -3909,13 +4135,15 @@ imgui.SetNextWindowSize(imgui.ImVec2(copy_w, copy_h)) imgui.PushStyleColor(imgui
 imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding, 0.0) imgui.PushStyleVarFloat(imgui.StyleVar.FrameBorderSize, 0.0) imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(0, 0)) AFH_UI.Components.Begin('##AFH_JopaCopy_' .. tostring(n.id or i), nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoSavedSettings + imgui.WindowFlags.NoFocusOnAppearing)
 local cdl, cp = imgui.GetWindowDrawList(), imgui.GetWindowPos() local btn_pos, btn_size = imgui.ImVec2(T.px(15 * S), 0), imgui.ImVec2(T.px(120 * S), copy_h) local c_center = cp.x + btn_pos.x + btn_size.x * 0.5 local c_visible = btn_size.x * 0.5 * ca
 local c_min, c_max = c_center - c_visible, c_center + c_visible cdl:PushClipRect(imgui.ImVec2(c_min, cp.y), imgui.ImVec2(c_max, cp.y + btn_size.y), true) imgui.SetCursorPos(btn_pos) local copy_clicked = imgui.InvisibleButton('##AFH_CopyBtn_' .. tostring(n.id or i), btn_size)
-local hovered, active = imgui.IsItemHovered(), imgui.IsItemActive() local button_color = active and imgui.ImVec4(0.22, 0.22, 0.22, ca) or (hovered and imgui.ImVec4(0.15, 0.15, 0.15, ca) or imgui.ImVec4(0.08, 0.08, 0.08, ca * T.hud_fill(0.8))) pcall(T.blur_window, c_min, cp.y, c_max - c_min, btn_size.y, ca, 0, nil, 0xD2D2D2) cdl:AddRectFilled(imgui.ImVec2(cp.x + btn_pos.x, cp.y), imgui.ImVec2(cp.x + btn_pos.x + btn_size.x, cp.y + btn_size.y), imgui.GetColorU32Vec4(button_color)) if copy_clicked and not n.textCopied then
+local hovered, active = imgui.IsItemHovered(), imgui.IsItemActive() local button_color = active and imgui.ImVec4(0.22, 0.22, 0.22, ca) or (hovered and imgui.ImVec4(0.15, 0.15, 0.15, ca) or imgui.ImVec4(bgColor[1], bgColor[2], bgColor[3], ca * fill)) if design.blur ~= 0 then pcall(T.blur_window, c_min, cp.y, c_max - c_min, btn_size.y, ca, radius, nil, 0xD2D2D2, design.blur) end cdl:AddRectFilled(imgui.ImVec2(cp.x + btn_pos.x, cp.y), imgui.ImVec2(cp.x + btn_pos.x + btn_size.x, cp.y + btn_size.y), imgui.GetColorU32Vec4(button_color), radius) if copy_clicked and not n.textCopied then
 pcall(imgui.SetClipboardText, nioUiUtf8(n.text)) n.textCopied, n.copiedTime = true, now end local copy_text = nioUiUtf8(n.textCopied and 'Скопировано' or 'Копировать')
-local copy_size = imgui.CalcTextSize(copy_text) cdl:PushClipRect(imgui.ImVec2(c_min + copy_line, cp.y), imgui.ImVec2(c_max - copy_line, cp.y + btn_size.y), true) cdl:AddText(imgui.ImVec2(cp.x + btn_pos.x + (btn_size.x - copy_size.x) * 0.5, cp.y + (btn_size.y - copy_size.y) * 0.5), imgui.GetColorU32Vec4(imgui.ImVec4(1, 1, 1, ca)), copy_text) cdl:PopClipRect()
+local copy_size = imgui.CalcTextSize(copy_text) cdl:PushClipRect(imgui.ImVec2(c_min + copy_line, cp.y), imgui.ImVec2(c_max - copy_line, cp.y + btn_size.y), true) cdl:AddText(imgui.ImVec2(cp.x + btn_pos.x + (btn_size.x - copy_size.x) * 0.5, cp.y + (btn_size.y - copy_size.y) * 0.5), T.c32(textColor[1], textColor[2], textColor[3], ca), copy_text) cdl:PopClipRect()
 cdl:PopClipRect()
 cdl:PushClipRect(imgui.ImVec2(c_min, cp.y), imgui.ImVec2(c_max, cp.y + btn_size.y), false)
-T.draw_notify_runner_pair(cdl, cp.x + btn_pos.x, cp.y, btn_size.x, ca, S, accent_r, accent_g, accent_b)
-T.draw_notify_side_rails(cdl, c_min, cp.y, c_max, cp.y + btn_size.y, S, ca, accent_r, accent_g, accent_b, 4)
+if design.effects then
+    T.draw_notify_runner_pair(cdl, cp.x + btn_pos.x, cp.y, btn_size.x, ca, S, accent_r, accent_g, accent_b)
+    T.draw_notify_side_rails(cdl, c_min, cp.y, c_max, cp.y + btn_size.y, S, ca, accent_r, accent_g, accent_b, 4)
+end
 cdl:PopClipRect() AFH_UI.Components.End()
 imgui.PopStyleVar(5) imgui.PopStyleColor(1) end end
 end N.show = #N.list > 0 if N.list[1] then N.text, N.alpha, N.startTime, N.duration = N.list[#N.list].text, N.list[#N.list].alpha or 0.0, N.list[#N.list].startTime, N.list[#N.list].duration else N.text, N.alpha = '', 0.0 end
@@ -4243,7 +4471,18 @@ end
 function
 savePieMenuEditor() local editor = MODULE and MODULE.PieMenu and MODULE.PieMenu.editor if not editor or type(editor.root) ~= 'table' or not modules or not modules.piemenu then return false end local old_data = modules.piemenu.data local candidate =
 NIO.deepCopy(editor.root) candidate = nioPieSanitizeMenu(candidate) modules.piemenu.data = candidate if not save_module('piemenu') then modules.piemenu.data = old_data return false end if type(NIOPieInvalidateMenu) == 'function' then pcall(
-NIOPieInvalidateMenu) end return true end local NIO_Q_CHAR = string.char(63) local NIO_Q_RUN2 = string.char(63, 63) local NIO_Q_SPACED_PATTERN = '%' .. NIO_Q_CHAR .. '%s+%' .. NIO_Q_CHAR local function NIO_HAS_BROKEN_TEXT(value) if type(value) ~=
+NIOPieInvalidateMenu) end return true end
+
+function NIO.movePieItem(items, i, step)
+    local j = i + step
+    if not items[i] or not items[j] or math.abs(step) ~= 1 then return false end
+    items[i], items[j] = items[j], items[i]
+    if savePieMenuEditor() then return true end
+    items[i], items[j] = items[j], items[i]
+    sampAddChatMessage('[Anti-Farm Helper] Не удалось сохранить порядок PieMenu.', message_color)
+    return false
+end
+local NIO_Q_CHAR = string.char(63) local NIO_Q_RUN2 = string.char(63, 63) local NIO_Q_SPACED_PATTERN = '%' .. NIO_Q_CHAR .. '%s+%' .. NIO_Q_CHAR local function NIO_HAS_BROKEN_TEXT(value) if type(value) ~=
 'string' then return false end return value:find(NIO_Q_RUN2, 1, true) ~= nil or value:find(NIO_Q_SPACED_PATTERN) ~= nil end function NIO_REPAIR_Q(def, cur) if type(def) ~= 'table' or type(cur) ~= 'table' then return false end local fixed = false
 local bycmd = nil for _, v in ipairs(def) do if type(v) == 'table' and type(v.cmd) == 'string' then bycmd = bycmd or {} bycmd[v.cmd] = v end end for k, v in pairs(cur) do local d = def[k] if bycmd and type(v) == 'table' and type(v.cmd) == 'string'
 then d = bycmd[v.cmd] end if type(v) == 'string' and NIO_HAS_BROKEN_TEXT(v) then if type(d) == 'string' and not NIO_HAS_BROKEN_TEXT(d) then cur[k] = d; fixed = true end elseif type(v) == 'table' and type(d) == 'table' then if NIO_REPAIR_Q(d, v) then
@@ -5196,6 +5435,8 @@ end
 do
 -- Optional modules are loaded by Anti-Farm, in its Lua state.
 local addonSpecs = {
+    graffiti_helper = { modules = {'lib.afh_graffiti_helper'},
+        description = 'Graffiti Helper сканирует открытую карту граффити, показывает доступные для вашей банды точки и строит маршрут.' },
     ultimate_genrl = { modules = {'lib.afh_ultimate_genrl'},
         description = 'Ultimate Genrl от lay3r заменяет звуки игры. Скачайте наш набор или добавьте свои звуки в resource/ugenrl.' },
     reminder = { modules = {'lib.afh_reminder', 'lib.afh_reminder_ui'},
@@ -5288,6 +5529,11 @@ function AFH_ADDONS.manage(id, title)
         end
     end
     if installErrors[id] then imgui.TextWrapped('%s', nioUiUtf8(installErrors[id])) end
+end
+
+function AFH_ADDONS.installed(id)
+    local _, _, pending = AFH_UPDATER.addonState(id)
+    return not pending and doesFileExist(addonPath(id))
 end
 
 function AFH_ADDONS.draw(id)
@@ -5471,20 +5717,32 @@ function NIO.initQuickGun()
         sampAddChatMessage('[Anti-Farm Helper | /quikgun] ' .. message, -1)
     end)
 end
-function NIO.initLocalTools()
-    local path = worked_dir .. '/afh-private/GaroHack.lua'
-    if IS_MOBILE or not doesFileExist(path) then return end
-    local init = assert(loadfile(path))()
-    assert(type(init) == 'function', 'invalid local tools')
-    NIO.garoHack = init({spawned = afhIsLocalPlayerSpawnedSafe,
-        button = function(label) return AFH_UI.Components.Button(nioUiUtf8(label)) end,
-        text = function(label) imgui.TextWrapped('%s', nioUiUtf8(label)) end,
-        previewUpdate = function(version, notes)
-            MODULE.Main.updatePreview = {version = version, notes = notes, pending = true}
+function NIO.initGraffiti()
+    if not AFH_ADDONS.load('graffiti_helper') then return end
+    if doesFileExist(worked_dir .. '/GraffitiHelper.lua') then
+        NIO.graffitiError = 'Отключите отдельный GraffitiHelper.lua и перезапустите игру.'
+        return
+    end
+    for _, name in ipairs({'gh','ghs','ghr'}) do
+        if type(sampIsChatCommandDefined) == 'function' and sampIsChatCommandDefined(name) then
+            NIO.graffitiError = 'Команда /' .. name .. ' занята другим скриптом.'
+            return
+        end
+    end
+    local gh = require('lib.afh_graffiti_helper')
+    gh.init({
+        organization = function()
+            local player = modules.player and modules.player.data
+            return nioUiUtf8(player and player.fraction or '')
         end,
-        soundInfo = function(id)
-            if NIO.genrl and NIO.genrl.soundInfo then return NIO.genrl.soundInfo(id) end
-        end})
+        open = function()
+            MODULE.Main.openExtras, MODULE.Main.openGraffiti = true, true
+            MODULE.Main.openFastMap, MODULE.Main.openGenrl = false, false
+            NIO_ANIM.open(MODULE.Main.Window, 'window:Main')
+        end,
+        ui = AFH_UI.Components
+    })
+    NIO.graffiti = gh
 end
 function NIO.initGenrl()
     if not AFH_ADDONS.load('ultimate_genrl') then return end
@@ -5526,6 +5784,7 @@ function NIO.initFastMap()
     if not AFH_ADDONS.load('fast_map') then return end
     local map = require('lib.afh_fast_map')
     map.init({
+        icons = fa,
         spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end,
         openTab = function()
             MODULE.Main.openExtras = true
@@ -5555,6 +5814,7 @@ function NIO.initReminder()
         traksa = TRAKSA_TIMER,
         openTab = function()
             MODULE.Main.openExtras = true
+            MODULE.Main.openFastMap, MODULE.Main.openGenrl, MODULE.Main.openGraffiti = false, false, false
             NIO_ANIM.open(MODULE.Main.Window, 'window:Main')
         end
     }
@@ -5567,7 +5827,7 @@ function NIO.RP.bodycamReady()
     return afhIsLocalPlayerSpawnedSafe() and doesCharExist(PLAYER_PED) and not isCharDead(PLAYER_PED)
 end
 function main() while not isSampLoaded() or not
-isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initQuickGun, NIO.initLocalTools}) do
+isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initGraffiti, NIO.initQuickGun}) do
     local ok, err = pcall(initAddon)
     if not ok then print('[Anti-Farm Helper] Addon startup: ' .. tostring(err)) end
 end if settings.general.fraction_mode == '' then repeat wait(0) until
@@ -6238,9 +6498,9 @@ MODULE.Wanted.afind_token show_notify('success', 'Auto /find', 'Поиск по ID ' ..
 lua_thread.create(function() local rp_id = tonumber(MODULE.Wanted.afind_id) if rp_id then sampSendChat('/me открыл базу данных, ввел в поиск дело N-' .. tostring(rp_id) .. ' и нажал на кнопку "Отслеживание по GPS"') end wait(1200) if not MODULE.Wanted.afind or MODULE.Wanted.afind_token ~= worker_token then return end while MODULE.Wanted.afind and MODULE.Wanted.afind_token == worker_token do if not (isMode('police') or isMode(
 'fbi')) then MODULE.Wanted.afind = false break end local spawned = false spawned = afhIsLocalPlayerSpawnedSafe() if spawned then local find_id = tonumber(MODULE.Wanted.afind_id) if find_id and find_id >= 0 and find_id <= NIO.MAX_PLAYER_ID then sampSendChat(
 '/find ' .. tostring(find_id)) end wait(3000) else wait(500) end end end) else show_notify('success', 'Auto /find', 'ID поиска изменён на ' .. id .. '.', 1800) sampAddChatMessage('[Anti-Farm Helper] {ffffff}Auto /find: теперь ID ' .. id ..
-'. Повтор каждые 3 сек. /afind - выключить.', message_color) end end) MODULE.DEBUG = false if not isMode('none') then sampRegisterChatCommand("mb", function(arg) do if MODULE.Members.Window[0] then NIO_ANIM.close(MODULE.Members.Window,
+'. Повтор каждые 3 сек. /afind - выключить.', message_color) end end) MODULE.DEBUG = false sampRegisterChatCommand("mb", function(arg) do if MODULE.Members.Window[0] then NIO_ANIM.close(MODULE.Members.Window,
 'window:Members') MODULE.Members.upd.check = false sampAddChatMessage('[Anti-Farm Helper] {ffffff}Меню списка сотрудников закрыто!', message_color) else MODULE.Members.new = {} MODULE.Members.info.check = true sampSendChat("/members") end end end)
-sampRegisterChatCommand("dep", function(arg) do MODULE.Departament.Window[0] = not MODULE.Departament.Window[0] end end) sampRegisterChatCommand("sob", function(arg) do if isParamSampID(arg) then MODULE.Sobes.player_id = tonumber(arg) MODULE.Sobes.
+if not isMode('none') then sampRegisterChatCommand("dep", function(arg) do MODULE.Departament.Window[0] = not MODULE.Departament.Window[0] end end) sampRegisterChatCommand("sob", function(arg) do if isParamSampID(arg) then MODULE.Sobes.player_id = tonumber(arg) MODULE.Sobes.
 Window[0] = not MODULE.Sobes.Window[0] else sampAddChatMessage('[Anti-Farm Helper] {ffffff}Используйте ' .. message_color_hex .. '/sob [ID игрока]', message_color) play_sound() end end end) end sampRegisterChatCommand("sum", function(arg) local raw =
 tostring(arg or ''):match('^%s*(.-)%s*$') local target_id = (raw == '') and getCombatTargetId() or nil if isParamSampID(raw) then target_id = tonumber(raw) end if target_id and isParamSampID(target_id) and #modules.smart_uk.data > 0 then
 local menu = MODULE.SumMenu
@@ -8154,7 +8414,7 @@ color ~= nil and nickname ~= nil and id ~= nil and rank ~= nil and rank_number ~
 working = (color:find('90EE90')), info = optional_info}) end end if not rank or not nickname then local nickname, id, rank, rank_number, warns = line:match("(.+)%((%d+)%)%s+(.+)%((%d+)%).+(%d) / 3") if nickname and id and rank and rank_number and
 warns then table.insert(MODULE.Members.new, { nick = nickname, id = id, rank = rank, rank_number = rank_number, warns = warns, afk = 0, working = true, info = optional_info}) end end end if line:match('Следующая страница') then next_page = true
 next_page_i = count - 2 end end if next_page then sampSendDialogResponse(dialogid, 1, next_page_i, 0) next_page = false next_pagei = 0 elseif #MODULE.Members.new ~= 0 then sampSendDialogResponse(dialogid, 0, 0, 0) MODULE.Members.all = MODULE.Members.
-new MODULE.Members.info.check = false if not settings.features.auto_update_members then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Вы можете включить авто-обновление списка /mb /helper - Функции ' .. modules.player.data.fraction_tag .. '!',
+new MODULE.Members.info.check = false if not settings.features.auto_update_members then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Вы можете включить обновление списка /mb во вкладке функций.',
 message_color) end NIO_ANIM.open(MODULE.Members.Window, 'window:Members') else sampSendDialogResponse(dialogid, 0, 0, 0) sampAddChatMessage('[Anti-Farm Helper]{ffffff} Список сотрудников пуст!', message_color) MODULE.Members.info.check = false end
 return false end if modules.player.data.fraction_rank_number >= 9 then if title:find('Выберите ранг для (.+)') and text:find('вакансий') then sampSendDialogResponse(dialogid, 1, 0, 0) return false end if MODULE.LeadTools.spawncar and title:find('$')
 and text:find('Спавн транспорта') then local count = 0 for line in text:gmatch('[^\r\n]+') do if line:find('Спавн транспорта') then sampSendDialogResponse(dialogid, 1, count, 0) MODULE.LeadTools.spawncar = false return false else count = count + 1
@@ -8503,22 +8763,13 @@ _main_target_w MODULE.Main._window_anim_h = MODULE.Main._window_anim_h or _main_
 'Anti-Farm Helper##main', MODULE.Main.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() do
     local updater = _G.AFH_UPDATER
     local actualPopup = u8('Доступно обновление##afh_update_offer')
-    local previewPopup = u8('Доступно обновление##afh_update_preview')
-    local preview = MODULE.Main.updatePreview
     local version, notes
     if updater then version, notes = updater.availableVersion() end
-    if version and MODULE.Main._afh_update_seen ~= version and not imgui.IsPopupOpen(previewPopup) then
+    if version and MODULE.Main._afh_update_seen ~= version then
         MODULE.Main._afh_update_seen = version
         imgui.OpenPopup(actualPopup)
     end
     NIO.drawUpdateOffer(actualPopup, version, notes, false)
-    if preview then
-        if preview.pending and not imgui.IsPopupOpen(actualPopup) then
-            preview.pending = false
-            imgui.OpenPopup(previewPopup)
-        end
-        NIO.drawUpdateOffer(previewPopup, preview.version, preview.notes, true)
-    end
 end if AFH_UI.Components.BeginTabBar(u8'Привет!') then if AFH_UI.Components.BeginTabItem(fa.HOUSE..u8' Главная') then MODULE.Main._root_tab = 'home' NIO.Stats.requestHome() NIO_SIMPLE_UI.
 draw_tab_accent() local S = settings.ui.dpi or 1.0 if imgui.BeginChild('##nio_profile_compact', imgui.ImVec2(0, 0), false) then NIO_SIMPLE_UI.profile_header(nioSafeU8(modules.player.data.nick or '-')) NIO_SIMPLE_UI.profile_row(
 'name_surname', fa.USER, u8('Имя и фамилия'), nioSafeU8(modules.player.data.name_surname or '-'), function() modules.player.data.name_surname = translate(sampGetPlayerNickname(select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)))) imgui.StrCopy(MODULE.
@@ -8561,8 +8812,15 @@ change_dpi() imgui.PushItemWidth(405 * settings.ui.dpi) AFH_UI.Components.InputT
 then imgui.CloseCurrentPopup() end imgui.SameLine() if AFH_UI.Components.Button(fa.FLOPPY_DISK .. u8' Сохранить##save_fraction_tag', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then AFH_SetBaseFractionTag(u8:decode(ffi.string(MODULE.
 Main.input))) save_module('player') imgui.CloseCurrentPopup() end AFH_UI.Components.End() end imgui.EndTabItem() end if AFH_UI.Components.BeginTabItem(fa.RECTANGLE_LIST..u8' Биндер') then MODULE.Main._root_tab = 'binder' MODULE.Main._scanner_wide = false NIO_SIMPLE_UI.draw_tab_accent() if AFH_UI.Components.BeginTabBar(
 'Список всех команд') then if AFH_UI.Components.BeginTabItem(fa.BARS..u8' Команды') then if imgui.BeginChild('##standart_cmds', imgui.ImVec2(0, 338 * settings.ui.dpi), true) then imgui.Columns(2) imgui.CenterColumnText(u8"Команда") imgui.SetColumnWidth(-1, 220 *
-settings.ui.dpi) imgui.NextColumn() imgui.CenterColumnText(u8"Описание") imgui.SetColumnWidth(-1, 400 * settings.ui.dpi) imgui.Columns(1) imgui.Separator() imgui.Columns(2) imgui.CenterColumnText(u8"/cruise") imgui.NextColumn() imgui.CenterColumnText(u8"Адаптивный круиз-контроль") imgui.Columns(1) imgui.Separator() if not isMode('none') then imgui.Columns(2) imgui.CenterColumnText(u8"/mb") imgui.NextColumn() imgui.
-CenterColumnText(u8"Кастомный /members") imgui.Columns(1) imgui.Separator() end if modules.player.data.fraction_rank_number >= 6 then imgui.Columns(2) imgui.CenterColumnText(u8"/frp") imgui.NextColumn() imgui.CenterColumnText(u8
+settings.ui.dpi) imgui.NextColumn() imgui.CenterColumnText(u8"Описание") imgui.SetColumnWidth(-1, 400 * settings.ui.dpi) imgui.Columns(1) imgui.Separator() imgui.Columns(2) imgui.CenterColumnText(u8"/cruise") imgui.NextColumn() imgui.CenterColumnText(u8"Адаптивный круиз-контроль") imgui.Columns(1) imgui.Separator() imgui.Columns(2) imgui.CenterColumnText(u8"/mb") imgui.NextColumn() imgui.
+CenterColumnText(u8"Кастомный /members") imgui.Columns(1) imgui.Separator()
+imgui.Columns(2)
+imgui.CenterColumnText('/quikgun')
+imgui.NextColumn()
+imgui.TextWrapped('%s', u8'Быстрый выбор из /gun для PieMenu. Подробнее смотрите на GitHub.')
+imgui.Columns(1)
+imgui.Separator()
+if modules.player.data.fraction_rank_number >= 6 then imgui.Columns(2) imgui.CenterColumnText(u8"/frp") imgui.NextColumn() imgui.CenterColumnText(u8
 "Выдать /fractionrp в радиусе") imgui.Columns(1) imgui.Separator() end if not (isMode('ghetto') or isMode('mafia') or isMode('none')) then imgui.Columns(2) imgui.CenterColumnText(u8"/dep") imgui.NextColumn() imgui.CenterColumnText(u8
 "Рация департамента") imgui.Columns(1) imgui.Separator() imgui.Columns(2) imgui.CenterColumnText(u8"/sob") imgui.NextColumn() imgui.CenterColumnText(u8"Проведение собеседования") imgui.Columns(1) imgui.Separator() imgui.Columns(2) imgui.
 CenterColumnText(u8"/post") imgui.NextColumn() imgui.CenterColumnText(u8"Меню системы постов") imgui.Columns(1) imgui.Separator() end if isMode('gov') and settings.gov.custom_zeks then imgui.Columns(2) imgui.CenterColumnText(u8"/zeks") imgui.
@@ -8619,8 +8877,23 @@ fa.TOGGLE_OFF .. u8(' Включить')) then settings.general.piemenu = not settings.g
 ' Настроить круговое меню ')) then if type(modules.piemenu.data) ~= 'table' then modules.piemenu.data = {} end modules.piemenu.data = nioPieSanitizeMenu(modules.piemenu.data) MODULE.PieMenu.editor.root = NIO.deepCopy(modules.piemenu.data) MODULE.
 PieMenu.editor.current = MODULE.PieMenu.editor.root MODULE.PieMenu.editor.history = {} MODULE.PieMenu.editor.title = '' MODULE.PieMenu.editor.item = nil MODULE.PieMenu.editor.selector[0] = 0 MODULE.Icons.input[0] = 0 if #MODULE.Icons.keys == 0 and
 MODULE.Icons.rebuild then MODULE.Icons.rebuild() end imgui.OpenPopup(fa.COMPASS .. u8' Настройка PieMenu ' .. fa.COMPASS) end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.COMPASS .. u8' Настройка PieMenu ' .. fa.COMPASS, _, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then change_dpi() if imgui.BeginChild('##piemenu_configurige', imgui.ImVec2(591 * settings.ui.dpi, 365 * settings.ui.
-dpi), true) then if MODULE.PieMenu.editor.title ~= '' then imgui.CenterText(u8('Редактирование подменю ') ..iconTextFormat(MODULE.PieMenu.editor.title)) imgui.Separator() end for i, item in ipairs(MODULE.PieMenu.editor.current) do imgui.Columns(2)
-imgui.BulletText(iconTextFormat(item)) imgui.NextColumn() if AFH_UI.Components.Button(fa.PEN_TO_SQUARE .. '##edit_' .. i) then MODULE.PieMenu.editor.item = item MODULE.PieMenu.editor.name = imgui.new.char[128](nioSafeU8Bounded(tostring(item.name or ''), 128))
+dpi), true) then if MODULE.PieMenu.editor.title ~= '' then imgui.CenterText(u8('Редактирование подменю ') ..iconTextFormat(MODULE.PieMenu.editor.title)) imgui.Separator() end local pieItems = MODULE.PieMenu.editor.current
+local moveIndex, moveStep
+for i, item in ipairs(pieItems) do
+    imgui.Columns(2)
+    imgui.TextUnformatted(tostring(i) .. '. ' .. iconTextFormat(item))
+    imgui.NextColumn()
+    if i > 1 then
+        if AFH_UI.Components.SmallButton(fa.ANGLE_UP .. '##pie_up_' .. i) then moveIndex, moveStep = i, -1 end
+        if imgui.IsItemHovered() then AFH_UI.Components.SetTooltip(u8'На позицию выше') end
+        imgui.SameLine()
+    end
+    if i < #pieItems then
+        if AFH_UI.Components.SmallButton(fa.ANGLE_DOWN .. '##pie_down_' .. i) then moveIndex, moveStep = i, 1 end
+        if imgui.IsItemHovered() then AFH_UI.Components.SetTooltip(u8'На позицию ниже') end
+        imgui.SameLine()
+    end
+    if AFH_UI.Components.Button(fa.PEN_TO_SQUARE .. '##edit_' .. i) then MODULE.PieMenu.editor.item = item MODULE.PieMenu.editor.name = imgui.new.char[128](nioSafeU8Bounded(tostring(item.name or ''), 128))
 MODULE.PieMenu.editor.action = imgui.new.char[1024](nioSafeU8Bounded(tostring(item.action or ''), 1024)) MODULE.PieMenu.editor.icon = item.icon or '' imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE) end imgui.
 SameLine() if item.next then if AFH_UI.Components.Button(fa.GEAR .. '##open_' .. i) then table.insert(MODULE.PieMenu.editor.history, {title = MODULE.PieMenu.editor.title, items = MODULE.PieMenu.editor.current}) MODULE.PieMenu.editor.current = item.next MODULE.
 PieMenu.editor.title = item end imgui.SameLine() end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' .. fa.
@@ -8628,7 +8901,9 @@ TRIANGLE_EXCLAMATION .. '##pie_delete_' .. tostring(i), _, imgui.WindowFlags.NoR
 iconTextFormat(item) .. '?') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Отмена##delete' .. i, imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end imgui.SameLine() if AFH_UI.Components.Button(fa.TRASH_CAN ..
 u8' Удалить##delete' .. i, imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then local removed_item = table.remove(MODULE.PieMenu.editor.current, i) if savePieMenuEditor() then imgui.CloseCurrentPopup() else table.insert(MODULE.PieMenu.
 editor.current, i, removed_item) sampAddChatMessage('[Anti-Farm Helper] PieMenu save failed; item restored.', message_color) end end AFH_UI.Components.EndPopup() end if AFH_UI.Components.Button(fa.TRASH_CAN .. '##del' .. i) then imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8
-' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##pie_delete_' .. tostring(i)) end imgui.Columns(1) imgui.Separator() end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE, _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then change_dpi() imgui.CenterText(fa.SIGNATURE .. u8' Название:') imgui.
+' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##pie_delete_' .. tostring(i)) end imgui.Columns(1) imgui.Separator() end
+if moveIndex then NIO.movePieItem(pieItems, moveIndex, moveStep) end
+imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE, _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then change_dpi() imgui.CenterText(fa.SIGNATURE .. u8' Название:') imgui.
 PushItemWidth(205 * settings.ui.dpi) AFH_UI.Components.InputTextWithHint(u8'##name', u8'Лучше EN для меньшего размера', MODULE.PieMenu.editor.name, 128) imgui.PopItemWidth() imgui.Separator() if not MODULE.PieMenu.editor.item.next then imgui.CenterText(fa.
 CIRCLE_PLAY .. u8' Действие (в чат):') imgui.PushItemWidth(205 * settings.ui.dpi) AFH_UI.Components.InputTextWithHint(u8'##action', u8'Любой текст/команда для чата', MODULE.PieMenu.editor.action, 1024) imgui.PopItemWidth() else imgui.CenterText(fa.CIRCLE_PLAY ..
 u8' Действие:') imgui.CenterText(u8'Открывает пункты внутри себя') end imgui.Separator() imgui.CenterText(fa.IMAGE .. u8' Иконка в интерфейсе:') if MODULE.PieMenu.editor.icon ~= '' and type(fa[tostring(MODULE.PieMenu.editor.icon)]) == 'string' then
@@ -8714,10 +8989,9 @@ if NIO.Notify.settingsPage == 'events' then
     if AFH_UI.Components.Button(u8'Назад в настройки') then NIO.Notify.settingsPage = nil end
     NIO.Notify.drawEvents()
 else
-imgui.Text('Anti-Farm Helper  |  Stay ANTI FARM ( FBI PD )') imgui.TextDisabled(u8('Шрифт: ') .. tostring(NIO_THEME.font_size or 15) .. ' px  |  DPI ' .. tostring(settings.ui.dpi)) imgui.Separator() if imgui.BeginChild(
-'##interface_compact', imgui.ImVec2(0, 305 * settings.ui.dpi), true) then
-if not MODULE.Main._rgb_ui then MODULE.Main._rgb_ui = { enabled = imgui.new.bool(settings.ui.rgb_enabled ~= false), speed = imgui.new.float(tonumber(settings.ui.rgb_speed) or
-0.045), saturation = imgui.new.float(tonumber(settings.ui.rgb_saturation) or 0.84), } end local cfg = MODULE.Main._rgb_ui if not cfg.saturation then cfg.saturation = imgui.new.float(tonumber(settings.ui.rgb_saturation) or 0.84) end imgui.Separator()
+if AFH_UI.Components.BeginTabBar('##AFH_SETTINGS') then
+    if AFH_UI.Components.BeginTabItem(u8'Общие') then
+        if imgui.BeginChild('##AFH_GENERAL_SETTINGS', imgui.ImVec2(0, 298 * settings.ui.dpi), true) then
 imgui.Text(fa.BUILDING_SHIELD .. ' ' .. u8('\xd0\xe5\xe6\xe8\xec\x20\x50\x6f\x6c\x69\x63\x65') ) if isMode('police') then imgui.TextColored(imgui.ImVec4(0.40, 0.82, 0.52, 1.0), u8('\xd1\xf2\xe0\xf2\xf3\xf1\x3a\x20\xe2\xea\xeb\xfe\xf7\xe5\xed')) else
 imgui.TextDisabled(u8('\xd1\xf2\xe0\xf2\xf3\xf1\x3a\x20\xe2\xfb\xea\xeb\xfe\xf7\xe5\xed')) end imgui.TextWrapped(u8(
 '\xd0\xf3\xf7\xed\xee\xe5\x20\xef\xe5\xf0\xe5\xea\xeb\xfe\xf7\xe5\xed\xe8\xe5\x20\xef\xf0\xee\xf4\xe8\xeb\xff\x20\x50\x6f\x6c\x69\x63\x65\x20\xe4\xeb\xff\x20\x2f\x61\x66\x69\x6e\x64\x20\xe8\x20\xef\xee\xeb\xe8\xf6\xe5\xe9\xf1\xea\xe8\xf5\x20\xea\xee\xec\xe0\xed\xe4\x2e\x20\xca\xee\xed\xea\xf0\xe5\xf2\xed\xfb\xe9\x20\xee\xf2\xe4\xe5\xeb\x2c\x20\xf2\xe5\xe3\x20\xe8\x20\xe7\xe2\xe0\xed\xe8\xe5\x20\xe0\xe2\xf2\xee\xec\xe0\xf2\xe8\xf7\xe5\xf1\xea\xe8\x20\xed\xe5\x20\xe2\xfb\xe1\xe8\xf0\xe0\xfe\xf2\xf1\xff\x2e\x20\xcf\xee\xf1\xeb\xe5\x20\xef\xf0\xe8\xec\xe5\xed\xe5\xed\xe8\xff\x20\xef\xee\xec\xee\xf9\xed\xe8\xea\x20\xef\xe5\xf0\xe5\xe7\xe0\xef\xf3\xf1\xf2\xe8\xf2\xf1\xff\x2e'
@@ -8729,7 +9003,36 @@ target_mode) modules.piemenu.data = saved_pie_data save_module('piemenu') save_s
 '\xd0\xe5\xe6\xe8\xec\x20\x50\x6f\x6c\x69\x63\x65\x20\xe0\xea\xf2\xe8\xe2\xe8\xf0\xee\xe2\xe0\xed\x20\xe2\xf0\xf3\xf7\xed\xf3\xfe\x2e\x20\xc4\xeb\xff\x20\xef\xf0\xe8\xec\xe5\xed\xe5\xed\xe8\xff\x20\xef\xee\xec\xee\xf9\xed\xe8\xea\x20\xef\xe5\xf0\xe5\xe7\xe0\xef\xf3\xf1\xea\xe0\xe5\xf2\xf1\xff\x2e'
 ), message_color) else sampAddChatMessage('[Anti-Farm Helper] {ffffff}' .. u8(
 '\xd0\xe5\xe6\xe8\xec\x20\x50\x6f\x6c\x69\x63\x65\x20\xee\xf2\xea\xeb\xfe\xf7\xe5\xed\x2e\x20\xc2\xea\xeb\xfe\xf7\xe5\xed\x20\xee\xe1\xfb\xf7\xed\xfb\xe9\x20\xef\xf0\xee\xf4\xe8\xeb\xfc\x20\xef\xee\xec\xee\xf9\xed\xe8\xea\xe0\x2e'), message_color)
-end reload_script = true thisScript():reload() end imgui.Separator() if AFH_UI.Components.Checkbox(u8('\xd2\xee\xed\xea\xe0\xff RGB-\xeb\xe8\xed\xe8\xff'), cfg.enabled) then settings.ui.rgb_enabled = cfg.enabled[0] save_settings() end imgui.PushItemWidth(220 *
+end reload_script = true thisScript():reload() end
+        end
+        imgui.EndChild()
+        imgui.EndTabItem()
+    end
+    if AFH_UI.Components.BeginTabItem(u8'Оформление') then
+        if imgui.BeginChild('##AFH_APPEARANCE_SETTINGS', imgui.ImVec2(0, 298 * settings.ui.dpi), true) then
+            local profile = settings.ui.design_preset or 'custom'
+            local caption = 'Пользовательский'
+            for _, item in ipairs(NIO_THEME.design_presets) do
+                if item[1] == profile then caption = item[2] end
+            end
+            if AFH_UI.Components.BeginCombo(u8'Пресет оформления', u8(caption)) then
+                for _, item in ipairs(NIO_THEME.design_presets) do
+                    if AFH_UI.Components.Selectable(u8(item[2]), profile == item[1]) and NIO_THEME.set_design_preset(item[1]) then
+                        MODULE.Main._rgb_ui = nil
+                        MODULE.Main.slider.transparent[0] = settings.ui.transparent
+                        MODULE.Main.msgcolor[0], MODULE.Main.msgcolor[1], MODULE.Main.msgcolor[2] = color_to_float3(settings.ui.message_color)
+                        message_color = settings.ui.message_color
+                        message_color_hex = '{' .. rgbToHex(message_color) .. '}'
+                        profile = item[1]
+                        save_settings()
+                    end
+                end
+                imgui.EndCombo()
+            end
+            NIO_THEME.draw_design_details(u8, save_settings)
+if not MODULE.Main._rgb_ui then MODULE.Main._rgb_ui = { enabled = imgui.new.bool(settings.ui.rgb_enabled ~= false), speed = imgui.new.float(tonumber(settings.ui.rgb_speed) or
+0.045), saturation = imgui.new.float(tonumber(settings.ui.rgb_saturation) or 0.84), } end local cfg = MODULE.Main._rgb_ui if not cfg.saturation then cfg.saturation = imgui.new.float(tonumber(settings.ui.rgb_saturation) or 0.84) end imgui.Separator()
+ imgui.Separator() if AFH_UI.Components.Checkbox(u8('\xd2\xee\xed\xea\xe0\xff RGB-\xeb\xe8\xed\xe8\xff'), cfg.enabled) then settings.ui.rgb_enabled = cfg.enabled[0] save_settings() end imgui.PushItemWidth(220 *
 settings.ui.dpi) if AFH_UI.Components.SliderFloat(u8('Скорость RGB'), cfg.speed, 0.005, 0.70, '%.3f') then settings.ui.rgb_speed = cfg.speed[0] end if imgui.IsItemDeactivatedAfterEdit() then save_settings() end if AFH_UI.Components.SliderFloat(u8('Насыщенность RGB'), cfg.
 saturation, 0.0, 1.0, '%.2f') then settings.ui.rgb_saturation = cfg.saturation[0] end if imgui.IsItemDeactivatedAfterEdit() then save_settings() end if AFH_UI.Components.SliderInt(u8('Плотность фона'), MODULE.Main.slider.transparent, 10, 100) then settings.ui.
 transparent = MODULE.Main.slider.transparent[0] NIO_THEME.apply_style() end if imgui.IsItemDeactivatedAfterEdit() then save_settings() end if NIO_THEME.blur_ui() then save_settings() end if AFH_UI.Components.ColorEdit3(u8('Цвет сообщений'), MODULE.Main.msgcolor, imgui.ColorEditFlags.NoInputs) then local r, g,
@@ -8745,38 +9048,69 @@ CIRCLE_XMARK .. u8' Отмена##change_size', imgui.ImVec2(200 * settings.ui.dpi, 25
 '[Anti-Farm Helper] {ffffff}Если интерфейс будет слишком ' .. size_text .. ', то используйте команду ' .. message_color_hex .. '/fixsize', message_color) sampAddChatMessage(
 '[Anti-Farm Helper] {ffffff}Перезагрузка скрипта для изменения размера интерфейса...', message_color) reload_script = true thisScript():reload() end end AFH_UI.Components.End() end
 imgui.Separator()
-imgui.Text(u8'Уведомления')
-if AFH_UI.Components.Button(u8'Настроить события уведомлений') then NIO.Notify.settingsPage = 'events' end
-NIO.Notify.drawSettings()
-imgui.EndChild() end if imgui.BeginChild("##3",imgui.ImVec2(0, 35 * settings.ui.
-dpi),true) then if AFH_UI.Components.Button(fa.POWER_OFF .. u8" Отключить хелпер", imgui.ImVec2(imgui.GetMiddleButtonX(3), 25 * settings.ui.dpi)) then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Хелпер приостановил свою работу до следующего входа в игру.',
+
+        end
+        imgui.EndChild()
+        imgui.EndTabItem()
+    end
+    if AFH_UI.Components.BeginTabItem(u8'Уведомления') then
+        if imgui.BeginChild('##AFH_NOTIFICATION_SETTINGS', imgui.ImVec2(0, 298 * settings.ui.dpi), true) then
+            if AFH_UI.Components.BeginTabBar('##AFH_NOTIFY_PAGES') then
+                if AFH_UI.Components.BeginTabItem(u8'Общие') then
+                    if AFH_UI.Components.Button(u8'Настроить события уведомлений') then NIO.Notify.settingsPage = 'events' end
+                    NIO.Notify.drawSettings()
+                    imgui.EndTabItem()
+                end
+                if AFH_UI.Components.BeginTabItem(u8'Оформление') then
+                    NIO.Notify.drawDesign()
+                    imgui.EndTabItem()
+                end
+                AFH_UI.Components.EndTabBar()
+            end
+
+        end
+        imgui.EndChild()
+        imgui.EndTabItem()
+    end
+    AFH_UI.Components.EndTabBar()
+end
+if imgui.BeginChild("##3",imgui.ImVec2(0, 35 * settings.ui.
+dpi),true) then
+    local githubLabel = u8'Открыть GitHub'
+    local githubWidth = imgui.CalcTextSize(githubLabel).x + 24 * settings.ui.dpi
+    local settingsActionWidth = (imgui.GetContentRegionAvail().x - githubWidth - 3 * imgui.GetStyle().ItemSpacing.x) / 3
+    if AFH_UI.Components.Button(githubLabel, imgui.ImVec2(githubWidth, 25 * settings.ui.dpi)) then
+        openLink('https://github.com/hhwk/Anti-Farm')
+    end
+    imgui.SameLine()
+    if AFH_UI.Components.Button(fa.POWER_OFF .. u8" Отключить хелпер", imgui.ImVec2(settingsActionWidth, 25 * settings.ui.dpi)) then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Хелпер приостановил свою работу до следующего входа в игру.',
 message_color) if not IS_MOBILE then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Либо используйте сочетание клавиш ' .. message_color_hex .. 'CTRL {ffffff}+ ' .. message_color_hex .. 'R{ffffff}, чтобы повторно запустить хелпер.', message_color)
-end reload_script = true thisScript():unload() end imgui.SameLine() if AFH_UI.Components.Button(fa.CLOCK_ROTATE_LEFT .. u8" Сброс данных хелпера", imgui.ImVec2(imgui.GetMiddleButtonX(3), 25 * settings.ui.dpi)) then imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8
+end reload_script = true thisScript():unload() end imgui.SameLine() if AFH_UI.Components.Button(fa.CLOCK_ROTATE_LEFT .. u8" Сброс данных хелпера", imgui.ImVec2(settingsActionWidth, 25 * settings.ui.dpi)) then imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8
 ' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##reset_helper') end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' ..
 fa.TRIANGLE_EXCLAMATION .. '##reset_helper', _, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then change_dpi() imgui.CenterText(u8'Вы действительно хотите сбросить все данные хелпера?') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK
 .. u8' Отмена##cancel_restore', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end imgui.SameLine() if AFH_UI.Components.Button(fa.CLOCK_ROTATE_LEFT .. u8' Сбросить##yes_restore', imgui.ImVec2(200 * settings.ui.dpi, 25
-* settings.ui.dpi)) then delete_helper_data() end AFH_UI.Components.End() end imgui.SameLine() if AFH_UI.Components.Button(fa.TRASH_CAN .. u8" Удалить хелпер", imgui.ImVec2(imgui.GetMiddleButtonX(3), 25 * settings.ui.dpi)) then imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8
+* settings.ui.dpi)) then delete_helper_data() end AFH_UI.Components.End() end imgui.SameLine() if AFH_UI.Components.Button(fa.TRASH_CAN .. u8" Удалить хелпер", imgui.ImVec2(settingsActionWidth, 25 * settings.ui.dpi)) then imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8
 ' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##delete_helper') end imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' ..
 fa.TRIANGLE_EXCLAMATION .. '##delete_helper', _, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then change_dpi() imgui.CenterText(u8'Вы действительно хотите удалить Anti-Farm Helper?') imgui.CenterText(u8
 'Также будут удалены все настройки и команды.') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Отмена##cancel_delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end imgui.SameLine() if
 AFH_UI.Components.Button(fa.TRASH_CAN .. u8' Удалить##delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then delete_helper_data(true) end AFH_UI.Components.End() end imgui.EndChild() end end imgui.EndTabItem() end 
 if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
-    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl
+    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl and not MODULE.Main.openGraffiti
     MODULE.Main.openExtras = false
     MODULE.Main._root_tab = 'extras'
     if AFH_UI.Components.BeginTabBar('##AFH_EXTRA_TABS') then
-        if AFH_UI.Components.BeginTabItem(u8'Напоминалка', nil, openReminder and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+        if AFH_ADDONS.installed('reminder') and AFH_UI.Components.BeginTabItem(u8'Напоминалка', nil, openReminder and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
             AFH_ADDONS.manage('reminder', 'Напоминалку')
             if NIO.reminderUI then NIO.reminderUI.drawTab() else AFH_ADDONS.draw('reminder') end
             imgui.EndTabItem()
         end
-        if AFH_UI.Components.BeginTabItem(u8'Fast Map', nil, MODULE.Main.openFastMap and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+        if AFH_ADDONS.installed('fast_map') and AFH_UI.Components.BeginTabItem(u8'Fast Map', nil, MODULE.Main.openFastMap and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
             MODULE.Main.openFastMap = false
             AFH_ADDONS.manage('fast_map', 'Fast Map')
             if NIO.fastMap then NIO.fastMap.drawTab() else AFH_ADDONS.draw('fast_map') end
             imgui.EndTabItem()
         end
-        if AFH_UI.Components.BeginTabItem('Ultimate Genrl', nil, MODULE.Main.openGenrl and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+        if AFH_ADDONS.installed('ultimate_genrl') and AFH_UI.Components.BeginTabItem('Ultimate Genrl', nil, MODULE.Main.openGenrl and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
             MODULE.Main.openGenrl = false
             AFH_ADDONS.manage('ultimate_genrl', 'Ultimate Genrl')
             if NIO.genrl then NIO.genrl.drawTab()
@@ -8784,13 +9118,39 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
             else AFH_ADDONS.draw('ultimate_genrl') end
             imgui.EndTabItem()
         end
-        if AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
+        if AFH_ADDONS.installed('graffiti_helper') and AFH_UI.Components.BeginTabItem('Graffiti Helper', nil, MODULE.Main.openGraffiti and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+            MODULE.Main.openGraffiti = false
+            AFH_ADDONS.manage('graffiti_helper', 'Graffiti Helper')
+            if NIO.graffiti then NIO.graffiti.drawTab()
+            elseif NIO.graffitiError then imgui.TextWrapped('%s', u8(NIO.graffitiError))
+            else AFH_ADDONS.draw('graffiti_helper') end
+            imgui.EndTabItem()
+        end
+        if AFH_ADDONS.installed('chat_filter') and AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
             AFH_ADDONS.manage('chat_filter', 'Chat Cliner')
             if NIO.chatFilter then NIO.chatFilter.draw() else AFH_ADDONS.draw('chat_filter') end
             imgui.EndTabItem()
         end
-        if NIO.garoHack and AFH_UI.Components.BeginTabItem('GaroHack') then
-            NIO.garoHack.draw()
+        if AFH_UI.Components.BeginTabItem(u8'Установить доп. функции') then
+            if imgui.BeginChild('##AFH_INSTALL_ADDONS', imgui.ImVec2(0, 0), false) then
+                local any = false
+                for _, module in ipairs({
+                    {'reminder', 'Напоминалка'}, {'fast_map', 'Fast Map'},
+                    {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}, {'chat_filter', 'Chat Cliner'}
+                }) do
+                    local id, title = module[1], module[2]
+                    if not AFH_ADDONS.installed(id) then
+                        if any then imgui.Separator() end
+                        any = true
+                        imgui.TextUnformatted(u8(title))
+                        local _, _, pending = AFH_UPDATER.addonState(id)
+                        if not pending then AFH_ADDONS.manage(id, title) end
+                        AFH_ADDONS.draw(id)
+                    end
+                end
+                if not any then imgui.TextUnformatted(u8('Все дополнения установлены.')) end
+            end
+            imgui.EndChild()
             imgui.EndTabItem()
         end
         AFH_UI.Components.EndTabBar()
@@ -8881,8 +9241,8 @@ if memory_ok then render_assist_item( "Цветной прицел",
 MODULE.RPWeapon.Window[0] = true NIO_ANIM.close(MODULE.Main.Window, 'window:Main') end ) render_assist_item( "RP проверка документов", "Автоматически принимает документы из /offer\nТак-же через RP отыгровку проверяет их, затем возвращает.", settings.
 general, "auto_accept_docs" ) render_assist_item( "Пинг в чате @" .. MODULE.Binder.tag.my_nick(), "Звуковое оповещение на пинг вашего никнейма в игровых чатах", settings.general, "ping" ) render_assist_item( "Автофлип домкратом",
 "Если перевернётесь на авто, автоматически используется /domkrat для спасения.\nЕсли у вас не будет их в инвентаре, то ваше авто не перевернётся!", settings.features, "aflip_domkrat", true ) render_assist_item( "Переодевание маски",
-"Если ваша маска слетает, сразу же автоматически надевает новую.\nВаш цветной клист даже не успеет появиться на карте.", settings.features, "auto_mask", true ) if not isMode('none') then render_assist_item( "Обновление списка /mb",
-"Автоматически обновляет список сотрудников в /mb каждые 3 секунды.", settings.features, "auto_update_members", true ) render_assist_item( "Авто-доклады /post",
+"Если ваша маска слетает, сразу же автоматически надевает новую.\nВаш цветной клист даже не успеет появиться на карте.", settings.features, "auto_mask", true ) render_assist_item( "Обновление списка /mb",
+"Автоматически обновляет список сотрудников в /mb каждые 3 секунды.", settings.features, "auto_update_members", true ) if not isMode('none') then render_assist_item( "Авто-доклады /post",
 "Автоматически отправляет доклад в рацию каждые 5 минут на посту.\n(вы должны начать /post чтобы данная функция работала)", settings.features, "auto_doklad_post", true ) end render_assist_item( "Увал сотрудников по ПСЖ [9/10]",
 "Автоматическое увольнение сотрудников, которые просят увал ПСЖ в /r /rb /f /fb\nПример ситуации как это работает:\n1) Игрок пишет в /r Увольте меня по псж\n2) Cкрипт отвечает: /rb Nick_Name, отправьте /rb +++ чтобы уволиться ПСЖ!\n3) Игрок отправляет /rb +++ и скрипт его увольняет по ПСЖ\n\nP.S. Если игрок флудит просьбами об увале, скрипт САМ его уволит, без +++\nP.S.S. Данная функция работает только если вы одеты в рабочую форму."
 , settings.general, "auto_uninvite" ) end function render_fractions_functions() if (isMode('police') or isMode('fbi')) then if AFH_UI.Components.BeginTabBar('FractinFunctions') then if AFH_UI.Components.BeginTabItem(fa.ROBOT .. u8' Личный помощник "Ассистент"') then if
@@ -8976,7 +9336,7 @@ settings.fd.doklads, "tent" ) imgui.Separator() imgui.EndChild() end elseif isMo
 "auto_catch_ticket", true ) if not IS_MOBILE then render_assist_item( "Подсказки конвертов (2 каб)", "Подсказки правильных конвертов при работе во 2 кабинете.", settings.ins, "hint_in_sort" ) end render_assist_item( "Мини-игра (2 каб)",
 "Автоматическое прохождение мини-игры с конвератами во 2 кабинете.\n\nМОЖЕТ БЫТЬ ЗАПРЕЩЕНО НА НЕКОТОРЫХ СЕРВЕРАХ! УТОЧНЯЙТЕ В /REPORT", settings.features, "auto_find_game", true ) render_assist_item( "Заполнение диалогов (3 каб)",
 "Автоматическое заполнение диалогов при работе в 3 кабинете.", settings.ins, "auto_input_ticket" ) imgui.Separator() imgui.EndChild() end else if imgui.BeginChild('##assist', imgui.ImVec2(0, 367 * settings.ui.dpi), true) then first_render_assist_gui(
-) imgui.Separator() imgui.EndChild() end end end if (not isMode('none')) then imgui.OnFrame( function() return MODULE.Members.Window[0] end, function(player) if #MODULE.Members.all == 0 then sampAddChatMessage(
+) imgui.Separator() imgui.EndChild() end end end imgui.OnFrame( function() return MODULE.Members.Window[0] end, function(player) if #MODULE.Members.all == 0 then sampAddChatMessage(
 '[Anti-Farm Helper] {ffffff}Ошибка, список сотрудников пустой!', message_color) NIO_ANIM.close(MODULE.Members.Window, 'window:Members') elseif #MODULE.Members.all >= 16 then sizeYY = 413 + 21 else sizeYY = 24.5 * (#MODULE.Members.all + 1) + 21 end
 imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5)) imgui.SetNextWindowSize(imgui.ImVec2(730 * settings.ui.dpi, sizeYY * settings.ui.dpi), imgui.Cond.FirstUseEver) AFH_UI.Components.Begin(getHelperIcon() ..
 " " .. nioUiUtf8(MODULE.Members.info.fraction) .. " - " .. #MODULE.Members.all .. u8' сотрудников онлайн ' .. getHelperIcon(), MODULE.Members.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) change_dpi() imgui.Columns(4) imgui.
@@ -8987,7 +9347,7 @@ ImVec4(1, 0.231, 0.231, 1) end local text = nioUiUtf8(v.nick) .. ' [' .. v.id ..
 floor(afk / 60) .. 'm]' end end end imgui.CenterColumnColorText(imgui_RGBA, text) if (imgui.IsItemClicked() and modules.player.data.fraction_rank_number >= 9) then show_leader_fast_menu(v.id) NIO_ANIM.close(MODULE.Members.Window, 'window:Members')
 end imgui.NextColumn() imgui.CenterColumnText(nioUiUtf8(v.rank) .. ' (' .. nioUiUtf8(v.rank_number) .. ')') imgui.NextColumn() if tonumber(v.warns) == 0 then imgui.CenterColumnText(u8(v.warns .. '/3')) elseif tonumber(v.warns) == 1 then imgui.
 CenterColumnColorText(imgui.ImVec4(1, 1, 0.231, 1), u8(v.warns .. '/3')) else imgui.CenterColumnColorText(imgui.ImVec4(1, 0.231, 0.231, 1), u8(v.warns .. '/3')) end imgui.NextColumn() if v.info == '-' then imgui.CenterColumnText(nioUiUtf8(v.info))
-else imgui.CenterColumnColorText(imgui.ImVec4(1, 0.231, 0.231, 1), nioUiUtf8(v.info)) end imgui.Columns(1) end AFH_UI.Components.End() end ) imgui.OnFrame( function() return MODULE.GiveRank.Window[0] end, function(player) imgui.SetNextWindowPos(imgui.ImVec2(
+else imgui.CenterColumnColorText(imgui.ImVec4(1, 0.231, 0.231, 1), nioUiUtf8(v.info)) end imgui.Columns(1) end AFH_UI.Components.End() end ) if not isMode('none') then imgui.OnFrame( function() return MODULE.GiveRank.Window[0] end, function(player) imgui.SetNextWindowPos(imgui.ImVec2(
 sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5)) AFH_UI.Components.Begin(getHelperIcon().." Anti-Farm Helper " .. getHelperIcon() .. "##rank", _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar +
 imgui.WindowFlags.AlwaysAutoResize) change_dpi() imgui.CenterText(u8'Выберите ранг для '.. nioUiUtf8(sampGetPlayerNickname(MODULE.GiveRank.player_id)) .. ':') imgui.PushItemWidth(250 * settings.ui.dpi) AFH_UI.Components.SliderInt('', MODULE.GiveRank.number, 1, (
 modules.player.data.fraction_rank_number == 9) and 8 or 9) imgui.Separator() local label = ' Выдать ранг' .. ((hotkey_ok and settings.binds.action) and (' [' .. getNameKeysFrom(settings.binds.action) .. ']') or '') if AFH_UI.Components.Button(fa.USER ..

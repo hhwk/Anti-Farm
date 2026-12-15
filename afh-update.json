@@ -1,8 +1,8 @@
 {
-  "version": "1.8.1",
+  "version": "1.8.2",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "7aacbc53dea183949b394d4189e2f4f389a9ef7ecc5a3a252347af173e011a31",
-  "changelog": "В Reminder можно создать напоминание по имени и времени. Оно сохранится после выхода из игры.\nУстановленные дополнения можно обновить вместе с ядром или отдельно от него.\nДобавлена команда /quikgun для PieMenu и звуковой модуль Ultimate Genrl.",
+  "sha256": "3875e928f1c7a6bf284a2042a4c5279fcf7024c4ba90ed27ae0f536b70c613ad",
+  "changelog": "Сканируйте карту граффити через /ghs и прокладывайте маршрут от точки к точке.\nНастраивайте каждый пресет оформления и внешний вид уведомлений отдельно.\nМеняйте порядок пунктов PieMenu в основном меню и подменю.",
   "addons": {
     "chat_filter": {
       "api": 1,
@@ -11,18 +11,23 @@
     },
     "reminder": {
       "api": 1,
-      "sha256": "e1a829c37636ee7adbf115c057910d7b5200a25d2cc4afedfc1edad0db80e3ba",
-      "version": "1.1.0"
+      "version": "1.2.0",
+      "sha256": "37287aedb0be6849d775c41556b040a4958f053705dd5e65ee0da1fbbbc88b6a"
     },
     "fast_map": {
       "api": 1,
-      "sha256": "4a6697c15706e3f4b4d55ef796b82164a686f255407768fcd42b8ed4be924e0a",
-      "version": "1.1.0"
+      "version": "1.2.0",
+      "sha256": "16efedcd08c050ed1c8e68455354c27e263db179c84d96c4185b503a5a3f867b"
     },
     "ultimate_genrl": {
       "api": 1,
       "version": "1.1.0",
       "sha256": "e40f089ace755ac163ae292afc41a9e1c27c14d4a577137a3b2cc59dda212737"
+    },
+    "graffiti_helper": {
+      "api": 1,
+      "version": "1.0.0",
+      "sha256": "1a99aa8e29c564b3ca16c203a69ef344ec1a5847725e72a19096390fe3d687b8"
     }
   }
 }

@@ -1,5 +1,5 @@
 -- AFH addon fast_map
--- AFH_ADDON_VERSION: 1.1.0
+-- AFH_ADDON_VERSION: 1.2.0
 return {
     ["lib.afh_game_map"] = function(...)
 -- Build the overlay from the radar TXDs selected by the running ModLoader session.
@@ -373,9 +373,6 @@ local DEFAULT_CONFIG = {
         mapOpacity = 100,  -- 0-100%
         mapWorld = 1, -- 0=Vice City, 1=San Andreas
         showTheftPoints = true,
-        showClassicTags = true,
-        showSavedStashes = true,
-        showPawnshops = true,
         showGangZones = false,  -- Show gang zones/turfs on map
         showFlashingZones = true
     }
@@ -412,89 +409,183 @@ local THEFT_POINTS = {
     {2420.592, -1225.596, 24.898},
 }
 
--- Classic GTA SA tags filtered to the user-defined ghetto polygon (XY). Source: interactive-game-maps/grand_theft_auto_san_andreas, marker/tags.js
 -- Manually supplied stash locations, independent of server object streaming.
 local SAVED_STASH_POINTS = {
     {2322.382, -1454.083, 20.961},
 }
 
-local CLASSIC_TAG_POINTS = {
-    {2046.41, -1635.84, 13.59},
-    {2066.43, -1652.48, 14.28},
-    {2102.2, -1648.76, 13.59},
-    {2162.78, -1786.07, 14.19},
-    {2034.4, -1801.67, 14.55},
-    {1910.16, -1779.66, 18.75},
-    {1837.2, -1814.19, 4.34},
-    {1837.66, -1640.38, 13.76},
-    {1959.4, -1577.76, 13.76},
-    {2074.18, -1579.15, 14.03},
-    {2182.23, -1467.9, 25.55},
-    {2132.23, -1258.09, 24.05},
-    {2233.95, -1367.62, 24.53},
-    {2224.77, -1193.06, 25.84},
-    {2119.2, -1196.62, 24.63},
-    {1974.09, -1351.16, 24.56},
-    {2093.76, -1413.45, 24.12},
-    {1969.59, -1289.7, 24.56},
-    {1966.95, -1174.73, 20.04},
-    {1911.87, -1064.4, 25.19},
-    {2281.46, -1118.96, 27.01},
-    {2239.78, -999.75, 59.76},
-    {2122.69, -1060.9, 25.39},
-    {2062.72, -996.46, 48.27},
-    {2076.73, -1071.13, 27.61},
-    {2399.41, -1552.03, 28.75},
-    {2353.54, -1508.21, 24.75},
-    {2394.1, -1468.37, 24.78},
-    {2841.37, -1312.96, 18.82},
-    {2820.34, -1190.98, 25.67},
-    {2766.09, -1197.14, 69.07},
-    {2756.01, -1388.13, 39.46},
-    {2821.23, -1465.09, 16.54},
-    {2767.78, -1621.19, 11.23},
-    {2767.76, -1819.95, 12.23},
-    {2667.89, -1469.13, 31.68},
-    {2612.93, -1390.77, 35.43},
-    {2536.22, -1352.77, 31.09},
-    {2580.95, -1274.09, 46.59},
-    {2603.16, -1197.81, 60.99},
-    {2542.95, -1363.24, 31.77},
-    {2462.27, -1541.41, 25.42},
-    {2522.46, -1478.74, 24.16},
-    {2346.52, -1350.78, 24.28},
-    {2322.45, -1254.41, 22.92},
-    {2273.02, -1687.43, 14.97},
-    {2422.91, -1682.3, 13.99},
-    {2576.82, -1143.27, 48.2},
-    {2621.51, -1092.2, 69.8},
-    {2797.92, -1097.7, 31.06},
-    {1724.73, -1741.5, 14.1},
-    {1767.21, -1617.54, 15.04},
-    {1799.13, -1708.77, 14.1},
-    {1732.73, -963.08, 41.44},
-    {1746.75, -1359.77, 16.21},
-    {1687.23, -1239.13, 15.81},
-    {1783.97, -2156.54, 14.31},
-    {1850.01, -1876.84, 14.36},
-    {1889.24, -1982.51, 15.76},
-    {1950.62, -2034.4, 14.09},
-    {1936.88, -2134.91, 14.22},
-    {1808.34, -2092.27, 14.22},
-    {2065.44, -1897.23, 13.61},
-    {2763, -2012.11, 14.13},
-    {2379.32, -2166.22, 24.95},
-    {2134.33, -2011.2, 10.52},
-    {2392.36, -1914.57, 14.74},
-    {2430.33, -1997.91, 14.74},
-    {2587.32, -2063.52, 4.61},
-    {2704.2, -1966.69, 13.76},
-    {2489.24, -1959.07, 13.76},
-    {2173.59, -2165.19, 15.3},
-    {2704.23, -2144.3, 11.82},
-    {2794.53, -1906.81, 14.67},
-    {2812.94, -1942.07, 11.06},
-    {2874.5, -1909.38, 8.39},
+
+local GHETTO_SEED_POINTS = {
+    {-386.06, -1969.69, 26.04},
+    {-375.61, -2003.62, 28.42},
+    {-421.26, -1962.83, 21.07},
+    {-563.51, -2000.95, 48.32},
+    {-653.24, -2185.17, 14.95},
+    {-697.13, -2144.54, 24.76},
+    {-652.97, -2255.32, 23.35},
+    {-568.46, -2275.66, 27.55},
+    {-556.08, -2224.26, 34.62},
+    {-515.39, -2223.37, 42.72},
+    {-614.27, -2398.33, 28.08},
+    {-673.48, -2561.92, 58.25},
+    {-797.24, -2610.86, 85.94},
+    {-901.08, -2634.87, 96.41},
+    {-1347.62, -2506.66, 36.83},
+    {-1328.40, -2467.98, 27.94},
+    {-1289.67, -2480.94, 16.68},
+    {-1277.44, -2497.63, 11.50},
+    {-1401.62, -2548.12, 56.04},
+    {-1434.78, -2544.34, 60.35},
+    {-1465.10, -2556.33, 63.74},
+    {-1734.79, -2500.91, 10.42},
+    {-1840.42, -2381.47, 29.25},
+    {-1905.36, -2212.58, 77.52},
+    {-1955.14, -2162.99, 76.15},
+    {-1943.94, -2144.07, 76.87},
+    {-2006.51, -1938.00, 76.95},
+    {920.99, -480.18, 43.87},
+    {891.05, -494.62, 37.21},
+    {879.17, -483.27, 35.76},
+    {733.34, -365.90, 9.52},
+    {732.40, -359.44, 9.13},
+    {740.92, -365.76, 10.16},
+    {705.81, -366.46, 12.62},
+    {692.36, -364.32, 14.05},
+    {679.31, -356.21, 13.92},
+    {653.02, -358.75, 19.74},
+    {646.50, -370.94, 23.16},
+    {442.33, -381.12, 31.59},
+    {439.33, -351.31, 32.66},
+    {425.51, -431.29, 28.40},
+    {423.07, -445.80, 29.92},
+    {389.72, -564.16, 42.39},
+    {410.94, -693.39, 25.27},
+    {434.85, -698.99, 24.17},
+    {497.77, -680.45, 19.21},
+    {551.73, -711.03, 15.72},
+    {549.24, -725.46, 16.40},
+    {702.79, -705.26, 18.14},
+    {-333.06, -1987.64, 26.10},
+    {-370.51, -2048.38, 28.55},
+    {-284.99, -2062.57, 34.72},
+    {-515.14, -1990.91, 46.86},
+    {-1869.00, -1895.08, 88.96},
+    {-1740.08, -1950.02, 98.85},
+    {-1874.43, -1969.21, 87.29},
+    {434.71, -450.17, 32.19},
+    {411.71, -449.34, 29.24},
+    {430.78, -472.24, 34.57},
+    {407.89, -537.79, 41.41},
+    {396.64, -547.58, 41.66},
+    {429.82, -613.83, 34.20},
+    {423.71, -631.62, 31.47},
+    {629.56, -626.36, 16.80},
+    {-1745.25, -2017.24, 75.12},
+    {-1613.19, -1867.88, 86.29},
+    {-1823.26, -2169.66, 77.79},
+    {-490.32, -2121.63, 89.36},
+    {-447.77, -2072.76, 80.47},
+    {-619.82, -2477.11, 52.76},
+    {-814.79, -2712.50, 90.57},
+    {-1091.40, -2576.52, 77.38},
+    {-928.87, -2453.64, 91.43},
+    {-907.91, -2450.59, 86.13},
+    {-923.85, -2393.13, 64.06},
+    {-921.93, -2419.94, 73.52},
+    {-1035.75, -2331.37, 60.12},
+    {-1095.03, -2317.67, 51.36},
+    {-1114.42, -2327.07, 44.64},
+    {-1551.13, -2504.98, 90.91},
+    {-1643.75, -2411.29, 95.70},
+    {-1685.79, -2385.37, 99.29},
+    {493.92, 97.70, 27.75},
+    {547.78, 172.53, 27.32},
+    {271.45, -263.07, 1.58},
+    {707.92, 306.56, 20.23},
+    {743.78, 332.02, 20.32},
+    {942.90, 408.29, 20.23},
+    {1330.55, 494.78, 20.22},
+    {1234.19, 537.01, 20.23},
+    {1491.62, 323.93, 18.84},
+    {1484.76, 274.21, 18.90},
+    {1429.16, 164.78, 21.93},
+    {1983.60, 89.86, 29.49},
+    {2210.31, 145.97, 26.18},
+    {108.43, -135.62, 1.58},
+}
+
+local GHETTO_DRAG_POINTS = {
+    {2051.2656, -1156.4294, 23.8502},
+    {2115.4988, -1095.2936, 24.7771},
+    {2051.3401, -1041.9553, 26.5127},
+    {2357.4819, -1133.4607, 28.3938},
+    {2359.8284, -1171.2126, 28.2831},
+    {2314.9907, -1200.4818, 28.2262},
+    {2559.2310, -1109.2358, 64.2670},
+    {2628.7939, -1124.2505, 66.5594},
+    {2559.2410, -1241.3362, 48.8187},
+    {2522.7737, -1233.6808, 45.5962},
+    {2509.5601, -1126.1271, 41.5980},
+    {1846.2993, -1066.0305, 24.6667},
+    {1906.2572, -1208.8391, 19.5152},
+    {1769.5657, -1269.2799, 14.1775},
+    {1829.7423, -1383.6549, 15.1998},
+    {1964.8093, -1360.9491, 18.5781},
+    {2054.5581, -1326.3584, 24.2201},
+    {2017.6685, -1353.2582, 24.2693},
+    {2020.1677, -1284.9058, 24.1846},
+    {2416.6184, -1354.7859, 25.0912},
+    {2438.1675, -1344.4335, 30.5403},
+    {2262.4863, -1440.3964, 24.0092},
+    {2321.9722, -1454.2347, 21.2680},
+    {2387.6304, -1482.6478, 24.6273},
+    {2373.1194, -1489.6899, 28.7267},
+    {2764.3159, -1182.5099, 69.6838},
+    {2748.8960, -1244.6897, 60.6338},
+    {2785.7996, -1415.1720, 16.3880},
+    {2588.3672, -2061.9470, 4.75751},
+    {2827.6787, -1160.9064, 25.3925},
+    {2848.3298, -1942.6093, 12.7612},
+    {2372.0056, -2114.5867, 27.3039},
+    {2427.9353, -2027.5251, 13.7694},
+    {2440.2705, -1981.6669, 13.5469},
+    {2307.7266, -2009.5165, 19.0014},
+    {2190.4375, -2029.0265, 13.7296},
+    {2246.0425, -1931.4435, 13.8074},
+    {2122.4360, -1933.3767, 13.5469},
+    {2637.1528, -2024.9476, 13.6671},
+    {2021.6184, -2093.2749, 19.0454},
+    {1905.4556, -2136.0786, 15.4430},
+    {1889.7408, -2010.2220, 13.5469},
+    {1805.8722, -2083.0471, 13.8553},
+    {1971.7415, -1535.3516, 11.4262},
+    {2233.2390, -1700.1475, 22.5497},
+    {2066.9160, -1690.3385, 13.8153},
+    {1987.8599, -1628.1263, 16.2498},
+    {2145.1350, -1613.7839, 13.7605},
+    {2257.3027, -1620.9314, 15.7393},
+    {2368.2910, -1702.8949, 13.8794},
+    {2527.6074, -1642.2953, 13.9939},
+    {2521.1274, -1670.7814, 15.1195},
+    {2395.9255, -1816.7269, 13.7957},
+    {2376.1086, - 1814.9210, 13.7681},
+    {2019.8030, -1898.4729, 9.16811},
+    {2280.3914, -2113.9587, 13.7744},
+    {2301.2146, -2130.9661, 13.9171},
+    {2323.5144, -2161.7908, 13.8654},
+    {2300.8599, -2232.1970, 13.7277},
+    {2286.2788, -2195.1948, 7.24131},
+    {2219.3274, -2103.9907, 8.03221},
+    {1711.1694, -1852.1277, 13.7792},
+    {1967.8704, -1844.5211, 4.14571},
+    {2093.0811, -1845.7833, 4.03511},
+    {2102.4995, -1639.3700, 13.6343},
+    {2128.6104, -1710.7371, 15.2948},
+    {2346.2971, -1040.7277, 53.9172},
+    {2383.5659, -1941.3464, 13.5469},
+    {2291.5208, -1693.4148, 13.6857},
+    {1837.9935, -1599.3556, 13.5677},
+    {2497.2095, -1793.5551, 14.3287},
 }
 
 local function saveConfig()
@@ -550,34 +641,81 @@ local function loadSavedThefts()
 end
 
 -- Append-only edits also preserve deletion of bundled points across reloads.
-local extraPoints = {[0] = {[2]={}, [3]={}, [4]={}}, [1] = {[2]=CLASSIC_TAG_POINTS, [3]=SAVED_STASH_POINTS, [4]={}}}
+local extraPoints = {[0] = {[3]={}, [4]={}, [5]={}}, [1] = {[3]=SAVED_STASH_POINTS, [4]=GHETTO_SEED_POINTS, [5]=GHETTO_DRAG_POINTS}}
 local pointEditsPath = getWorkingDirectory() .. '\\config\\gps_map_point_edits.txt'
 local function pointList(world, kind)
     return kind == 1 and theftList(world) or extraPoints[world][kind]
 end
-local function loadPointEdits()
+local function readPointEdits()
     local file = io.open(pointEditsPath, 'rb')
-    if not file then return end
-    local raw = file:read('*a'); file:close()
-    if not raw or (#raw > 0 and raw:sub(-1) ~= '\n') then return end
+    if not file then
+        if doesFileExist(pointEditsPath) then return nil end
+        return '', {}
+    end
+    local raw = file:read('*a')
+    file:close()
+    if not raw or (#raw > 0 and raw:sub(-1) ~= '\n') then return nil end
     local pending = {}
     for line in raw:gmatch('[^\r\n]+') do
-        local op,w,k,x,y,z = line:match('^([AD]),([01]),([1234]),([^,]+),([^,]+),([^,]+)$')
+        local op,w,k,x,y,z = line:match('^([AD]),([01]),([1-5]),([^,]+),([^,]+),([^,]+)$')
         w,k,x,y,z = tonumber(w),tonumber(k),tonumber(x),tonumber(y),tonumber(z)
-        if not op or not validCoordinate(x) or not validCoordinate(y) or not validCoordinate(z) then return end
-        pending[#pending+1]={op,w,k,x,y,z}
+        if not op or not validCoordinate(x) or not validCoordinate(y) or not validCoordinate(z) then return nil end
+        if k ~= 2 then pending[#pending+1]={op,w,k,x,y,z} end -- retired layer
     end
-    for _, e in ipairs(pending) do
+    return raw, pending
+end
+
+local function loadPointEdits()
+    local _, edits = readPointEdits()
+    if not edits then return end
+    for _, e in ipairs(edits) do
         local list = pointList(e[2],e[3])
         if e[1] == 'A' then
             if not existingTheft(list,e[4],e[5],e[6]) then list[#list+1]={e[4],e[5],e[6]} end
         else
             for i=#list,1,-1 do
-                local p=list[i]
-                if p[1]==e[4] and p[2]==e[5] and p[3]==e[6] then table.remove(list,i); break end
+                local point=list[i]
+                if point[1]==e[4] and point[2]==e[5] and point[3]==e[6] then table.remove(list,i); break end
             end
         end
     end
+end
+
+local editableLayers = {theft=1, seed=4, stash=5}
+function R.editMarker(layer, action)
+    local kind = editableLayers[layer]
+    if not kind or (action ~= 'add' and action ~= 'delete') then return false, 'Неизвестный тип метки или действие.' end
+    if not host.spawned or not host.spawned() then return false, 'Дождитесь появления персонажа.' end
+    local world = config.settings.mapWorld == 0 and 0 or 1
+    if world == 0 and kind >= 4 then return false, 'Этот слой доступен только на карте Сан-Андреаса.' end
+    local x,y,z = getCharCoordinates(PLAYER_PED)
+    if not validCoordinate(x) or not validCoordinate(y) or not validCoordinate(z) then
+        return false, 'Не удалось определить положение персонажа.'
+    end
+    local list = pointList(world, kind)
+    local point, index
+    if action == 'add' then
+        if existingTheft(list,x,y,z) then return false, 'Такая метка уже есть рядом.' end
+        point = {x,y,z}
+    else
+        local closest
+        for i, marker in ipairs(list) do
+            local dist = (marker[1]-x)^2 + (marker[2]-y)^2
+            if not closest or dist < closest then point,index,closest = marker,i,dist end
+        end
+        if not index then return false, 'На этой карте нет меток выбранного типа.' end
+    end
+    local raw = readPointEdits()
+    if not raw then return false, 'Не удалось прочитать файл правок Fast Map.' end
+    local function decimal(n) return (('%.17g'):format(n):gsub(',', '.')) end
+    local fields = {index and 'D' or 'A', world, kind,
+        decimal(point[1]), decimal(point[2]), decimal(point[3])}
+    local files = require 'lib.afh_config_io'
+    if not files.write(pointEditsPath, raw .. table.concat(fields, ',') .. '\n') then
+        return false, 'Не удалось сохранить правку Fast Map.'
+    end
+    if index then table.remove(list, index) else list[#list+1] = point end
+    return true, index and 'Ближайшая метка удалена.' or 'Метка добавлена.'
 end
 
 -- GTA V Style Theme Colors (matching AutoReconnect)
@@ -641,7 +779,27 @@ end
 
 -- State
 local window_state = imgui.new.bool(false)
-local enlargedMode = false
+local enlargedMode, zoomActive = false, false
+local activation = {key = config.settings.mapKey, down = false}
+local function updateActivation(key, down, allowed, now)
+    if activation.key ~= key then
+        activation.key, activation.down, activation.lastPress, activation.zoom = key, down, nil, false
+    end
+    if not allowed then
+        activation.down, activation.lastPress, activation.zoom = down, nil, false
+        return false, false
+    end
+    if down and not activation.down then
+        local elapsed = activation.lastPress and now - activation.lastPress
+        activation.zoom = elapsed ~= nil and elapsed >= 0 and elapsed <= 330
+        if activation.zoom then activation.lastPress = nil
+        else activation.lastPress = now end
+    elseif not down then
+        activation.zoom = false
+    end
+    activation.down = down
+    return down, activation.zoom
+end
 local checkpoint = { active = false, x = 0, y = 0, z = 0 }
 local raceCheckpoint = { active = false, x = 0, y = 0, z = 0 }
 local displayPath = {}  -- Path currently being displayed
@@ -666,7 +824,7 @@ local MAP_HELP_SECTIONS = {
         {mapUtf8('/gpsmap sa · /gpsmap vc'), mapUtf8('Выбрать Сан-Андреас или Вайс-Сити')},
         {'/gpsm', mapUtf8('Включить или выключить карту')},
         {'/gpsmap clear', mapUtf8('Убрать GPS-метку и текущий маршрут')}
-    }, note=mapUtf8('Карта открывается удержанием выбранной клавиши. Новый серверный чекпоинт может снова создать маршрут.')},
+    }, note=mapUtf8('Удерживайте клавишу для обзора карты. Быстро нажмите дважды и удерживайте второе нажатие для приближения x4. Новый серверный чекпоинт может снова создать маршрут.')},
 
 }
 
@@ -722,11 +880,13 @@ function R.init(context)
     
 end
 function R.tick()
-    if updateCapture() then window_state[0] = false return end
-    if not host.spawned() then window_state[0] = false return end
-    local blocked = sampIsChatInputActive() or sampIsDialogActive() or isGamePaused() or sampIsCursorActive()
-    enlargedMode = not blocked and isKeyDown(config.settings.mapKey)
-    window_state[0] = enlargedMode and config.settings.enabled
+    local capturing = updateCapture()
+    local key = config.settings.mapKey
+    local down = isKeyDown(key)
+    local allowed = not capturing and config.settings.enabled and host.spawned()
+        and not (sampIsChatInputActive() or sampIsDialogActive() or isGamePaused() or sampIsCursorActive())
+    enlargedMode, zoomActive = updateActivation(key, down, allowed, getGameTimer())
+    window_state[0] = enlargedMode
     if not window_state[0] then return end
 
     local x, y
@@ -965,7 +1125,7 @@ local function drawMap(frame)
     -- Zoom level: smaller value = more zoomed out (shows more area)
     local sizeMap
     if enlargedMode then
-        sizeMap = winSize  -- Map exactly fits window
+        sizeMap = winSize * (zoomActive and 4 or 1)
     else
         sizeMap = X * 0.6   -- Normal zoom
     end
@@ -975,8 +1135,8 @@ local function drawMap(frame)
     local offsetX = (mapX / (MAP_SIZE/sizeMap)) - (imgui.GetWindowSize().x/2)
     local offsetY = (mapY / (MAP_SIZE/sizeMap)) - (imgui.GetWindowSize().y/2)
     
-    -- In enlarged mode, clamp offset so map never shows empty areas
-    if enlargedMode then
+    -- The zoomed view keeps the player centered even near the edge.
+    if enlargedMode and not zoomActive then
         local maxOffset = sizeMap - winSize
         offsetX = math.max(0, math.min(offsetX, maxOffset))
         offsetY = math.max(0, math.min(offsetY, maxOffset))
@@ -1232,93 +1392,45 @@ local function drawMap(frame)
         end
     end
 
-    -- All classic tags are static and visible regardless of streaming distance.
-    if config.settings.showClassicTags ~= false then
-        for _, point in ipairs(pointList(config.settings.mapWorld == 0 and 0 or 1, 2)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            local r = enlargedMode and 4 or 3
-            if pos.x >= winPosX+r+1 and pos.x <= winPosX+winSize-r-1 and
-                pos.y >= winPosY+r+1 and pos.y <= winPosY+winSize-r-1 then
-                draw_list:AddCircleFilled(pos, r+1, imgui.GetColorU32Vec4(imgui.ImVec4(0.02,0.03,0.05,1)), 16)
-                draw_list:AddCircleFilled(pos, r, imgui.GetColorU32Vec4(imgui.ImVec4(0.1,0.8,1,1)), 16)
+    local world = config.settings.mapWorld == 0 and 0 or 1
+    local iconFont = AFH_UI.Theme.fonts and AFH_UI.Theme.fonts.pie_icon or AFH_UI.Theme.icon_font
+    local icons = host.icons
+    local canUseIcons = iconFont and icons and type(draw_list.AddTextFontPtr) == 'function'
+    if canUseIcons then canUseIcons = pcall(imgui.PushFont, iconFont) end
+    local layers = {
+        {world == 1 and config.settings.showGhettoSeeds ~= false, pointList(1, 4), 'CANNABIS', 0.2, 1, 0.3},
+        {world == 1 and config.settings.showGhettoDrags ~= false, pointList(1, 5), 'BOOKMARK', 1, 0.75, 0.1},
+        {config.settings.showTheftPoints ~= false, theftList(world), 'CAR_SIDE', 1, 0.24, 0.24}
+    }
+    local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.02, 0.03, 0.05, 0.95))
+    local radius, iconSize = 9, 12
+    local fontScale = canUseIcons and iconSize / math.max(1, imgui.GetFontSize())
+    for _, layer in ipairs(layers) do
+        if layer[1] then
+            local glyph = canUseIcons and icons[layer[3]]
+            local bounds = glyph and imgui.CalcTextSize(glyph)
+            local color = imgui.GetColorU32Vec4(imgui.ImVec4(layer[4], layer[5], layer[6], 1))
+            for _, point in ipairs(layer[2]) do
+                local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
+                local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
+                    winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
+                local px, py = v[1] + centerX, v[2] + centerY
+                if px >= winPosX + radius and px <= winPosX + winW - radius
+                    and py >= winPosY + radius and py <= winPosY + winH - radius then
+                    local pos = imgui.ImVec2(px, py)
+                    if bounds then
+                        draw_list:AddCircleFilled(pos, radius, outline, 14)
+                        draw_list:AddTextFontPtr(iconFont, iconSize,
+                            imgui.ImVec2(px - bounds.x * fontScale * 0.5, py - bounds.y * fontScale * 0.5), color, glyph)
+                    else
+                        draw_list:AddCircleFilled(pos, 5, outline, 12)
+                        draw_list:AddCircleFilled(pos, 4, color, 12)
+                    end
+                end
             end
         end
     end
-
-    -- Manually recorded stashes: persistent positions, not live availability.
-    if config.settings.showSavedStashes ~= false then
-        for _, point in ipairs(pointList(config.settings.mapWorld == 0 and 0 or 1, 3)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            local r = enlargedMode and 6 or 4
-            if pos.x >= winPosX+r+2 and pos.x <= winPosX+winSize-r-2 and
-                pos.y >= winPosY+r+2 and pos.y <= winPosY+winSize-r-2 then
-                local a, b = imgui.ImVec2(pos.x, pos.y-r), imgui.ImVec2(pos.x+r, pos.y)
-                local c, d = imgui.ImVec2(pos.x, pos.y+r), imgui.ImVec2(pos.x-r, pos.y)
-                local yellow = imgui.GetColorU32Vec4(imgui.ImVec4(1, 0.8, 0.1, 1))
-                local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.02, 0.03, 0.05, 1))
-                draw_list:AddTriangleFilled(a,b,c,yellow)
-                draw_list:AddTriangleFilled(a,c,d,yellow)
-                draw_list:AddLine(a,b,outline,2)
-                draw_list:AddLine(b,c,outline,2)
-                draw_list:AddLine(c,d,outline,2)
-                draw_list:AddLine(d,a,outline,2)
-            end
-        end
-    end
-
-    -- Built-in points are SA-only; saved points belong to the selected map.
-    if config.settings.showPawnshops ~= false then
-        for _, point in ipairs(pointList(config.settings.mapWorld == 0 and 0 or 1, 4)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            local r = enlargedMode and 6 or 4
-            if pos.x >= winPosX+r+2 and pos.x <= winPosX+winSize-r-2 and
-                pos.y >= winPosY+r+2 and pos.y <= winPosY+winSize-r-2 then
-                local a, b = imgui.ImVec2(pos.x, pos.y-r), imgui.ImVec2(pos.x+r, pos.y)
-                local c, d = imgui.ImVec2(pos.x, pos.y+r), imgui.ImVec2(pos.x-r, pos.y)
-                local yellow = imgui.GetColorU32Vec4(imgui.ImVec4(0.3, 1, 0.5, 1))
-                local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.02, 0.03, 0.05, 1))
-                draw_list:AddTriangleFilled(a,b,c,yellow)
-                draw_list:AddTriangleFilled(a,c,d,yellow)
-                draw_list:AddLine(a,b,outline,2)
-                draw_list:AddLine(b,c,outline,2)
-                draw_list:AddLine(c,d,outline,2)
-                draw_list:AddLine(d,a,outline,2)
-            end
-        end
-    end
-
-    -- Built-in points are SA-only; saved points belong to the selected map.
-    if config.settings.showTheftPoints ~= false then
-        for index, point in ipairs(theftList(config.settings.mapWorld)) do
-            local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-            local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-            local pos = imgui.ImVec2(v[1] + centerX, v[2] + centerY)
-            if pos.x >= winPosX and pos.x <= winPosX + winSize and
-                pos.y >= winPosY and pos.y <= winPosY + winSize then
-                local r = enlargedMode and 7 or 5
-                local a = imgui.ImVec2(pos.x-r, pos.y-r)
-                local b = imgui.ImVec2(pos.x+r, pos.y+r)
-                local c = imgui.ImVec2(pos.x-r, pos.y+r)
-                local d = imgui.ImVec2(pos.x+r, pos.y-r)
-                local outline = imgui.GetColorU32Vec4(imgui.ImVec4(0.08, 0.02, 0.07, 0.95))
-                local red = imgui.GetColorU32Vec4(imgui.ImVec4(1, 0.15, 0.15, 1))
-                draw_list:AddLine(a, b, outline, 6)
-                draw_list:AddLine(c, d, outline, 6)
-                draw_list:AddLine(a, b, red, 3)
-                draw_list:AddLine(c, d, red, 3)
-            end
-        end
-    end
+    if canUseIcons then imgui.PopFont() end
 
     -- Draw border
     draw_list:AddRect(imgui.ImVec2(winPosX, winPosY), imgui.ImVec2(winPosX + winSize, winPosY + winSize), imgui.GetColorU32Vec4(imgui.ImVec4(1,1,1,1)), 10, 0, 10)
@@ -1386,7 +1498,7 @@ function R.drawTab()
         imgui.PushItemWidth(160)
         captureKey('mapKey')
         if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8("Удерживайте эту клавишу для просмотра карты."))
+            AFH_UI.Components.SetTooltip(mapUtf8("Удерживайте клавишу для просмотра карты. Нажмите дважды и удерживайте второе нажатие для приближения x4."))
         end
         imgui.PopItemWidth()
         
@@ -1450,40 +1562,29 @@ function R.drawTab()
             config.settings.showFlashingZones = flashingZones[0]
             saveConfig()
         end
+        imgui.Spacing()
+        imgui.Separator()
+        imgui.Spacing()
+
         local pointsVisible = imgui.new.bool(config.settings.showTheftPoints ~= false)
         if AFH_UI.Components.Checkbox(mapUtf8("Точки угонок"), pointsVisible) then
             config.settings.showTheftPoints = pointsVisible[0]
             saveConfig()
         end
         
-        imgui.Spacing()
-        imgui.Separator()
-        imgui.Spacing()
-        
-        local classicTagsVisible = imgui.new.bool(config.settings.showClassicTags ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Граффити'), classicTagsVisible) then
-            config.settings.showClassicTags = classicTagsVisible[0]
+        local seedsVisible = imgui.new.bool(config.settings.showGhettoSeeds ~= false)
+        if AFH_UI.Components.Checkbox(mapUtf8('Семена укропа'), seedsVisible) then
+            config.settings.showGhettoSeeds = seedsVisible[0]
             saveConfig()
         end
-        if imgui.IsItemHovered() then
+        imgui.Spacing()
+        local dragsVisible = imgui.new.bool(config.settings.showGhettoDrags ~= false)
+        if AFH_UI.Components.Checkbox(mapUtf8('Закладки'), dragsVisible) then
+            config.settings.showGhettoDrags = dragsVisible[0]
+            saveConfig()
         end
         imgui.Spacing()
 
-        local stashesVisible = imgui.new.bool(config.settings.showSavedStashes ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Закладки - жёлтые ромбы'), stashesVisible) then
-            config.settings.showSavedStashes = stashesVisible[0]
-            saveConfig()
-        end
-        if imgui.IsItemHovered() then
-            AFH_UI.Components.SetTooltip(mapUtf8('Сохранённые закладки на выбранной карте.\nМетка не означает, что предмет сейчас на месте.'))
-        end
-        imgui.Spacing()
-
-        local pawnshops = imgui.new.bool(config.settings.showPawnshops ~= false)
-        if AFH_UI.Components.Checkbox(mapUtf8('Авто ломбард'), pawnshops) then
-            config.settings.showPawnshops = pawnshops[0]
-            saveConfig()
-        end
         if AFH_UI.Components.Button(mapUtf8('Убрать маршрут')) then clearRoute() end
         imgui.Spacing()
 

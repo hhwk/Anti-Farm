@@ -1,5 +1,5 @@
 -- AFH addon reminder
--- AFH_ADDON_VERSION: 1.1.0
+-- AFH_ADDON_VERSION: 1.2.0
 return {
     ["lib.afh_reminder"] = function(...)
 -- Reminder logic shared by Anti-Farm Helper. Text is stored in CP1251.
@@ -132,8 +132,6 @@ local EVENTS = {
     {id='vyshki', name='Бой за вышки',    times={{19,10}},         days={6}},
     {id='guram',  name='Закладки Гурама', times='interval2h',      days='daily'},
 }
-local eventById = {}
-for _, e in ipairs(EVENTS) do eventById[e.id] = e end
 
 local function fmtTime(s)
     s = math.max(0, math.floor(s))
@@ -311,12 +309,8 @@ function R.onMessage(text)
 end
 
 function R.command(args)
-    local action, id = tostring(args or ''):match('^%s*(%S*)%s*(%S*)')
-    if action == '' then
-        cfg.hud.visible = not getBool(cfg.hud.visible, true)
-        R.save()
-        say('HUD ' .. (cfg.hud.visible and 'показан.' or 'скрыт.'))
-    elseif action == 'help' then
+    local action = tostring(args or ''):match('^%s*(%S*)'):lower()
+    if action == '' or action == 'help' then
         if host.openTab then host.openTab() end
     elseif action == 'reset' then
         if host.obrez then
@@ -327,25 +321,7 @@ function R.command(args)
         say('Таймер обрезов сброшен.')
     elseif action == 'bonus' then
         say('Бой за завод сегодня: ' .. (R.toggleBonus() and 'С БОНУСОМ' or 'без бонуса'))
-    elseif action == 'check' then
-        for _, timer in ipairs(timers) do
-            if timer.id == id then
-                local seconds = remaining(timer)
-                local known = getNum(cfg[timer.section][timer.field], 0) > 0
-                say(timer.name .. ': ' .. (not known and id ~= 'obrez' and 'таймер ещё не запущен' or (seconds <= 0 and timer.ready or fmtTime(seconds))))
-                return
-            end
-        end
-        local event = eventById[id]
-        if event then
-            local seconds, done, nextText = getEventStatus(event)
-            if done then say('"' .. event.name .. '" - сегодня уже прошло.')
-            else
-                local extra = event.bonus and (zavodBonus() and ' [С БОНУСОМ]' or ' [без бонуса]') or ''
-                say('"' .. event.name .. '"' .. extra .. ' - через ' .. fmtTime(seconds) .. (nextText and (' (' .. nextText .. ')') or ''))
-            end
-        else say('Неизвестный ID: ' .. id .. '. /rem help - список событий.') end
-    else say('/rem help - настройки, /rem check ID, /rem reset, /rem bonus.') end
+    else say('/rem - открыть напоминалку, /rem reset, /rem bonus.') end
 end
 
 function R.tick()
@@ -688,8 +664,7 @@ function UI.drawTab()
         end
 
         imgui.Separator()
-        imgui.TextWrapped('%s', utf8('/rem - показать или скрыть HUD; /rem help - открыть эту вкладку; /rem check ID - проверить событие. Перетащите HUD мышью при открытом меню Anti-Farm.'))
-        imgui.TextWrapped('%s', utf8('ID событий: mask, theft, miraj, sobir, lottery, cont, svalka, zavod, priton, vyshki, guram.'))
+        imgui.TextWrapped('%s', utf8('/rem открывает эту вкладку. Перетащите HUD мышью при открытом меню Anti-Farm.'))
     end
     imgui.EndChild()
 end

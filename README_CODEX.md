@@ -5,7 +5,7 @@
 ## Файлы релиза
 
 - [`Anti-Farm-Helper.lua`](Anti-Farm-Helper.lua) — ядро MoonLoader: игровая логика, интерфейс, события и updater.
-- [`addons/reminder.lua`](addons/reminder.lua), [`addons/fast_map.lua`](addons/fast_map.lua), [`addons/ultimate_genrl.lua`](addons/ultimate_genrl.lua), [`addons/chat_filter.lua`](addons/chat_filter.lua) — загружаемые отдельно исходники дополнений.
+- [`addons/reminder.lua`](addons/reminder.lua), [`addons/fast_map.lua`](addons/fast_map.lua), [`addons/ultimate_genrl.lua`](addons/ultimate_genrl.lua), [`addons/chat_filter.lua`](addons/chat_filter.lua), [`addons/graffiti_helper.lua`](addons/graffiti_helper.lua) — загружаемые отдельно исходники дополнений.
 - [`afh-update.json`](afh-update.json) — версия, URL и SHA-256 ядра, а также API и SHA-256 дополнений.
 - [`.gitattributes`](.gitattributes) — настройки Git, сохраняющие байты файлов Lua без автоматического преобразования окончаний строк.
 
@@ -21,6 +21,7 @@ Lua-файлы ядра и дополнений используют CP1251. С�
 | Fast Map | `lib.afh_game_map`, `lib.afh_fast_map` |
 | Chat Cliner | `lib.afh_chat_filter` |
 | Ultimate Genrl | `lib.afh_ultimate_genrl` |
+| Graffiti Helper | `lib.afh_graffiti_helper` |
 
 Ultimate Genrl основан на [версии 1.3.2 от lay3r](https://www.blast.hk/threads/53959/). Доступен на Windows. Для перечисления MP3 и WAV используется LuaFileSystem (`lfs`). Звуки читаются из `moonloader/resource/ugenrl/`. Загрузчик обновляет Lua. Готовые звуки хранятся в `resource/ugenrl/`, архив для скачивания — в `resource/ugenrl-sounds.zip`. Игрок также может добавить свои звуки. Не запускайте одновременно отдельный `ugenrl.lua`. При переносе сохраните указание автора, ссылку и отдельный файл настроек. При тестах проверьте /ugs, Alt+U, возврат обычного звука после выключения и выгрузки, конфликт с другим звуковым модом и запуск без папки звуков.
 
