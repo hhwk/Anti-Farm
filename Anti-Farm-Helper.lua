@@ -14,6 +14,225 @@ package.preload['lib.afh_ui_compat'] = function()
 end
 
 -- AFH embedded modules
+package.preload['lib.afh_backup_retention'] = function()
+    local M = {}
+    local function escape(s) return (s:gsub('([^%w])', '%%%1')) end
+    function M.prune(path, preferred, fs)
+        if not fs then
+            local ok, lib = pcall(require, 'lfs')
+            if not ok then return false, 'LuaFileSystem unavailable' end
+            fs = lib
+        end
+        local dir, name = path:match('^(.*)[/\\]([^/\\]+)$')
+        if not dir then return false, 'invalid backup path' end
+        local pattern = '^' .. escape(name) .. '%.(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%-0[xX]%x+%.bak$'
+        local candidates = {}
+        local ok, err = pcall(function()
+            if fs.attributes(dir, 'mode') ~= 'directory' then return end
+            for entry in fs.dir(dir) do
+                local timestamp = entry:match(pattern)
+                if timestamp then
+                    local full = dir .. '/' .. entry
+                    local attr = (fs.symlinkattributes or fs.attributes)(full)
+                    if attr and attr.mode == 'file' then
+                        candidates[#candidates+1] = {name=entry, path=full, time=timestamp, modified=attr.modification or 0}
+                    end
+                end
+            end
+        end)
+        if not ok then return false, err end
+        if #candidates == 0 then return not preferred, 'no verified backup' end
+        table.sort(candidates, function(a,b)
+            if a.time ~= b.time then return a.time > b.time end
+            if a.modified ~= b.modified then return a.modified > b.modified end
+            return a.name > b.name
+        end)
+        local keep = candidates[1].name
+        if preferred then
+            keep = preferred:match('([^/\\]+)$')
+            local found=false
+            for _, item in ipairs(candidates) do if item.name==keep then found=true; break end end
+            if not found then return false, 'new backup not found; keeping all copies' end
+        end
+        local failures=0
+        for _, item in ipairs(candidates) do
+            if item.name ~= keep and not os.remove(item.path) then failures=failures+1 end
+        end
+        return failures==0, failures>0 and 'unable to remove old backup(s)' or nil
+    end
+    return M
+end
+
+package.preload['lib.afh_diagnostics'] = function()
+    local M = {}
+    local directory, marker, logPath, session, recovered
+    local lastHeartbeat = 0
+    local function read(path, limit)
+        local f=io.open(path,'rb')
+        if not f then return end
+        local data=f:read(limit or '*a'); f:close(); return data
+    end
+    local function write(path,data)
+        local ok,result=pcall(function() return require('lib.afh_config_io').write(path,data) end)
+        return ok and result==true
+    end
+    local function size(path)
+        local f=io.open(path,'rb')
+        if not f then return 0 end
+        local n=f:seek('end') or 0; f:close(); return n
+    end
+    local function signature(path)
+        local head=read(path,128) or ''
+        if #head<128 then return 'none' end
+        local hash=0
+        for i=1,#head do hash=(hash*33+head:byte(i))%2147483647 end
+        return tostring(hash)
+    end
+    local function parse(data)
+        local t={}
+        for k,v in tostring(data or ''):gmatch('([%w_]+)=([^\r\n]+)') do t[k]=v end
+        if not (t.id and t.id:match('^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-%x+$') and t.version and t.version:match('^%d+%.%d+%.%d+$')) then return end
+        t.offset=math.max(0,tonumber(t.offset) or 0)
+        return t
+    end
+    local function persist()
+        if not session then return false end
+        local rows={}
+        for _, k in ipairs({'id','version','started','last_seen','offset','signature','stage','status'}) do rows[#rows+1]=k..'='..tostring(session[k]) end
+        return write(marker,table.concat(rows,'\n')..'\n')
+    end
+    local function clean(line)
+        -- Keep script filename/line, not the user's installation path.
+        line=line:gsub('[%a]:[\\/][^\r\n:]*[\\/]','<path>/')
+        line=line:gsub('%.%.%.[^\r\n:]*[\\/]','<path>/')
+        line=line:gsub('[/\\][^\r\n:]*[/\\]([^/\\:%s]+%.lua:%d+)','<path>/%1')
+        line=line:gsub('[%z\1-\8\11\12\14-\31]','?')
+        return line:sub(1,600)
+    end
+    function M.extract(data)
+        local rows, capture = {}, false
+        for line in tostring(data or ''):gmatch('[^\r\n]+') do
+            if line:match('^%[') then
+                capture = line:find('(error)',1,true) ~= nil and
+                    (line:find('Anti-Farm Helper:',1,true) ~= nil or line:find('Anti-Farm-Helper.lua:',1,true) ~= nil)
+                if capture then rows[#rows+1]=clean(line) end
+            elseif capture and (line:match('^%s*stack traceback:') or line:match('^%s+.-%.lua:%d+') or line:match('^%s+%[C%]:')) then
+                rows[#rows+1]=clean(line)
+            end
+            if #rows>60 then table.remove(rows,1) end
+        end
+        return table.concat(rows,'\n')
+    end
+    local function getLog(old)
+        if old.signature and old.signature~='none' and signature(logPath)~=old.signature then return '' end
+        local f=io.open(logPath,'rb')
+        if not f then return '' end
+        local total=f:seek('end') or 0
+        -- MoonLoader may truncate the log on a new game process. Do not mix sessions.
+        if total < old.offset then f:close(); return '' end
+        local offset=math.max(old.offset,total-65536)
+        f:seek('set',offset)
+        local data=f:read(65536) or ''; f:close()
+        if offset>old.offset then data=data:gsub('^[^\n]*\n','',1) end
+        return M.extract(data)
+    end
+    local function pruneReports()
+        local ok, err=pcall(function()
+            local fs=require('lfs')
+            local rows={}
+            for name in fs.dir(directory) do
+                if name:match('^crash%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-%x+%.txt$') then
+                    local path=directory..'/'..name
+                    local attr=(fs.symlinkattributes or fs.attributes)(path)
+                    if attr and attr.mode=='file' then rows[#rows+1]={name=name,path=path,modified=attr.modification or 0} end
+                end
+            end
+            table.sort(rows,function(a,b)
+                if a.modified~=b.modified then return a.modified>b.modified end
+                return a.name>b.name
+            end)
+            for i=6,#rows do
+                if not os.remove(rows[i].path) then print('[Anti-Farm Helper] Could not delete old crash report: '..rows[i].name) end
+            end
+        end)
+        if not ok then print('[Anti-Farm Helper] Crash report cleanup failed: '..tostring(err)) end
+    end
+    local function report(old, reason)
+        local filename='crash-'..old.id..'.txt'
+        local path=directory..'/'..filename
+        local trace=getLog(old)
+        -- If the earlier report already has a trace, don't overwrite it after log rotation.
+        if trace=='' and read(path,32768) then return filename end
+        local lines={ 'Anti-Farm Helper diagnostic report', 'Version: '..old.version,
+            'Reason: '..reason, 'Session start: '..tostring(old.started), 'Last checkpoint: '..tostring(old.last_seen),
+            'Stage: '..tostring(old.stage), 'Reported: '..os.date('%Y-%m-%d %H:%M:%S'), '',
+            'MoonLoader errors (Anti-Farm Helper only):', trace~='' and trace or '(No matching Lua error available. Unexpected unload is not proof of a crash.)',
+            '', 'Review this file before sending. No chat history, config or full MoonLoader log is included.' }
+        if write(path,table.concat(lines,'\r\n')..'\r\n') then return filename end
+    end
+    function M.start(root,version)
+        directory=root..'/AFHCrashLogs'; marker=directory..'/active-session.ini'; logPath=root..'/moonloader.log'
+        if not doesDirectoryExist(directory) then createDirectory(directory) end
+        local previous=parse(read(marker,4096))
+        if previous then
+            recovered=report(previous, previous.status=='unexpected' and 'unexpected script unload' or 'previous session did not finish normally')
+            -- Preserve the previous marker if writing its report failed.
+            if not recovered then pruneReports(); print('[Anti-Farm Helper] Crash report could not be saved'); return false end
+        end
+        pruneReports()
+        if recovered and not read(directory..'/'..recovered,1) then recovered=nil end
+        local stem=os.date('%Y%m%d-%H%M%S')..'-'..(tostring({}):match('0x(%x+)') or tostring(os.time()))
+        local id,serial=stem,0
+        while read(directory..'/crash-'..id..'.txt',1) do serial=serial+1; id=stem..string.format('%x',serial) end
+        session={id=id,version=version,started=os.date('%Y-%m-%d %H:%M:%S'),last_seen=os.date('%Y-%m-%d %H:%M:%S'),
+            offset=size(logPath),signature=signature(logPath),stage='loading',status='active'}
+        lastHeartbeat=os.time()
+        if not persist() then session=nil; print('[Anti-Farm Helper] Crash session marker could not be saved'); return false end
+        return true
+    end
+    function M.stage(stage)
+        if not session then return end
+        session.stage=stage; session.last_seen=os.date('%Y-%m-%d %H:%M:%S'); persist()
+    end
+    function M.tick()
+        if not session then return end
+        local now=os.time()
+        if now-lastHeartbeat>=30 or now<lastHeartbeat then
+            lastHeartbeat=now
+            pcall(M.stage,session.stage)
+        end
+    end
+    function M.finish(expected)
+        if not session then return end
+        if expected then os.remove(marker); session=nil; return end
+        session.status='unexpected'; session.last_seen=os.date('%Y-%m-%d %H:%M:%S'); persist()
+        local filename=report(session,'unexpected script unload')
+        if filename then
+            pruneReports()
+            pcall(sampAddChatMessage,'[Anti-Farm Helper] Диагностика: moonloader/AFHCrashLogs/'..filename,-1)
+        else print('[Anti-Farm Helper] Crash report could not be saved') end
+        session=nil
+        -- Keep marker until next start, when MoonLoader may have flushed the actual error.
+    end
+    function M.notify()
+        if recovered then
+            sampAddChatMessage('[Anti-Farm Helper] Сохранён отчёт: '..recovered..'. /afhcrash — открыть папку. Проверьте файл перед отправкой автору.',-1)
+            recovered=nil
+        end
+    end
+    function M.openFolder()
+        sampAddChatMessage('[Anti-Farm Helper] Отчёты: moonloader/AFHCrashLogs. Отправьте нужный crash-*.txt автору в Telegram.',-1)
+        if not directory then return end
+        pcall(function()
+            local ffi=require('ffi')
+            if ffi.os~='Windows' then return end
+            pcall(ffi.cdef,'void* __stdcall ShellExecuteA(void*, const char*, const char*, const char*, const char*, int);')
+            ffi.load('shell32').ShellExecuteA(nil,'open',directory:gsub('/','\\'),nil,nil,1)
+        end)
+    end
+    return M
+end
+
 package.preload['lib.afh_config_io'] = function()
     local M = {}
     local ffi = require 'ffi'
@@ -249,13 +468,16 @@ end
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
 --============================================================================================
-script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.4") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
+script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.5") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
 'moonloader').font_flag require('lib.moonloader') local imgui = require('lib.afh_ui_compat') local AFH_UI = require 'lib.afh_ui_core'
 -- Guard SAMP natives used by render callbacks and startup code.
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.4'
+    local AFH_UPDATE_VERSION = '1.8.5'
+    AFH_DIAGNOSTICS = require('lib.afh_diagnostics')
+    pcall(AFH_DIAGNOSTICS.start, worked_dir, AFH_UPDATE_VERSION)
+    local backupCreated = {}
     local UPDATE_HOST = 'raw.githubusercontent.com'
     local UPDATE_PATH = '/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua'
     local UPDATE_MAX_BYTES = 12 * 1024 * 1024
@@ -294,6 +516,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         local wrote = output:write(data)
         local closed, closeError = output:close()
         if not wrote or not closed then os.remove(backupPath); return false, closeError or 'не удалось сохранить резервную копию' end
+        backupCreated[path] = backupPath
         return true
     end
     local function compile(source)
@@ -421,8 +644,22 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     local offer
     local addons = {
         {'reminder', 'Reminder'}, {'fast_map', 'Fast Map'}, {'chat_filter', 'Chat Cliner'},
-        {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}
+        {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'},
+        {'taxi_helper', 'Taxi Helper'}, {'combat_hud', 'Combat HUD'}
     }
+    local function cleanupBackups()
+        local ok, err = pcall(function()
+            local retention = require('lib.afh_backup_retention')
+            local paths = {thisScript().path}
+            for _, spec in ipairs(addons) do paths[#paths+1] = AFH_ADDONS.path(spec[1]) end
+            for _, path in ipairs(paths) do
+                local cleaned, detail = retention.prune(path, backupCreated[path])
+                if not cleaned then log('Backup cleanup skipped: ' .. tostring(detail)) end
+            end
+        end)
+        backupCreated = {}
+        if not ok then log('Backup cleanup skipped: ' .. tostring(err)) end
+    end
     local function addonEntry(manifest, id)
         local entry = type(manifest.addons) == 'table' and manifest.addons[id]
         if type(entry) ~= 'table' or entry.api ~= 1 or type(entry.sha256) ~= 'string'
@@ -478,6 +715,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     end
 
     local function commit(batch)
+        backupCreated = {}
         local files = require('lib.afh_config_io')
         local written = {}
         local ok, err = pcall(function()
@@ -500,6 +738,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
             end
             error(err, 0)
         end
+        cleanupBackups()
         offer = nil
         say('Обновлено: ' .. table.concat(batch.labels, ', ') .. '. Перезагружаю скрипт.')
         reloadAt = getGameTimer() + 500
@@ -541,7 +780,11 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         if current.id then
             AFH_ADDONS.validate(current.id, data, entry.version)
             if not batch then
-                AFH_ADDONS.save(current.id, data)
+                backupCreated = {}
+                local addonPath = AFH_ADDONS.path(current.id)
+                local beforeReplace = doesFileExist(addonPath) and AFH_ADDONS.read(current.id) ~= data and backup or nil
+                AFH_ADDONS.save(current.id, data, beforeReplace)
+                cleanupBackups()
                 addonStatus[current.id] = {text = 'Скачано. Дополнение загрузится при следующем запуске.', installed = true}
                 return
             end
@@ -5889,6 +6132,8 @@ end
 do
 -- Optional modules are loaded by Anti-Farm, in its Lua state.
 local addonSpecs = {
+    taxi_helper = { modules = {'lib.afh_taxi_helper'}, description = 'Taxi Helper ведёт статистику заказов, заработка, рабочего времени и архив сессий.' },
+    combat_hud = { modules = {'lib.afh_combat_hud'}, description = 'Combat HUD показывает ХП и броню персонажа и количество патронов над прицелом.' },
     graffiti_helper = { modules = {'lib.afh_graffiti_helper'},
         description = 'Graffiti Helper сканирует открытую карту граффити, показывает доступные для вашей банды точки и строит маршрут.' },
     ultimate_genrl = { modules = {'lib.afh_ultimate_genrl'},
@@ -6005,9 +6250,9 @@ function AFH_ADDONS.isKnown(id)
     return addonSpecs[id] ~= nil
 end
 
-function AFH_ADDONS.save(id, source)
+function AFH_ADDONS.save(id, source, beforeReplace)
     if not doesDirectoryExist(addonDirectory) then createDirectory(addonDirectory) end
-    local ok, err = require('lib.afh_config_io').write(addonPath(id), source)
+    local ok, err = require('lib.afh_config_io').write(addonPath(id), source, beforeReplace)
     if not ok then error('Не удалось сохранить дополнение: ' .. tostring(err), 0) end
 end
 function NIO.initChatFilter()
@@ -6166,6 +6411,65 @@ function NIO.Thefts.draw()
 end
 
 
+function NIO.initTaxi()
+    if not AFH_ADDONS.load('taxi_helper') then return end
+    assert(not doesFileExist(worked_dir .. '/ArizonaTaxiTracker.lua'), 'Disable standalone ArizonaTaxiTracker.lua')
+    assert(not sampIsChatCommandDefined or not sampIsChatCommandDefined('taxi'), '/taxi already in use')
+    local m = require('lib.afh_taxi_helper')
+    m.init({ui = AFH_UI.Components, theme = NIO_THEME,
+        currency = function()
+            local name = tostring(sampGetCurrentServerName() or ''):lower()
+            if name:find('vice city',1,true) or tostring(getServerNumber())=='200' then return 2 end
+            if name:find('arizona',1,true) then return 1 end
+            local number=tonumber(getServerNumber())
+            if number and number>0 and number~=200 then return 1 end
+        end,
+        spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end,
+        menuOpen = function() return MODULE.Main.Window[0] end,
+        open = function()
+            MODULE.Main.openExtras, MODULE.Main.openTaxi = true, true
+            MODULE.Main.openFastMap, MODULE.Main.openGenrl, MODULE.Main.openGraffiti = false, false, false
+            NIO_ANIM.open(MODULE.Main.Window, 'window:Main')
+        end})
+    NIO.taxi = m
+    for _, name in ipairs({'onConnectionClosed','onConnectionLost','onConnectionBanned','onSendClientJoin'}) do
+        local previous = sampev[name]
+        sampev[name] = function(...)
+            if NIO.taxi then pcall(NIO.taxi.disconnect) end
+            if previous then return previous(...) end
+        end
+    end
+end
+function NIO.initCombat()
+    if not AFH_ADDONS.load('combat_hud') then return end
+    assert(not doesFileExist(worked_dir .. '/GarouCombatHUD.lua'), 'Disable standalone GarouCombatHUD.lua')
+    for _, command in ipairs({'garouammo', 'garouvitals'}) do
+        assert(not sampIsChatCommandDefined or not sampIsChatCommandDefined(command), '/' .. command .. ' already in use')
+    end
+    local m = require('lib.afh_combat_hud')
+    m.init({ui = AFH_UI.Components, utf8 = nioUiUtf8,
+        spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end})
+    NIO.combat = m
+end
+function NIO.tickIntegrated(id)
+    local m=NIO[id]
+    if not m then return end
+    local ok,err=pcall(m.tick)
+    if not ok then
+        pcall(m.destroy); NIO[id]=nil
+        print('[AFH '..id..'] '..tostring(err))
+    end
+end
+function NIO.drawCombatRow()
+    local m=NIO.combat
+    local state={enabled=m and m.isEnabled and m.isEnabled() or false}
+    render_assist_item('Combat HUD: ХП, броня и патроны', nil, state, 'enabled', false, nil,
+        function() if m and m.setEnabled then m.setEnabled(state.enabled) end end,
+        function()
+            AFH_ADDONS.manage('combat_hud','Combat HUD')
+            if m then m.drawSettings() else AFH_ADDONS.draw('combat_hud') end
+        end)
+end
 function NIO.initQuickGun()
     require('lib.afh_quikgun')({spawned = afhIsLocalPlayerSpawnedSafe}, function(message)
         sampAddChatMessage('[Anti-Farm Helper | /quikgun] ' .. message, -1)
@@ -6280,8 +6584,8 @@ end
 function NIO.RP.bodycamReady()
     return afhIsLocalPlayerSpawnedSafe() and doesCharExist(PLAYER_PED) and not isCharDead(PLAYER_PED)
 end
-function main() while not isSampLoaded() or not
-isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initGraffiti, NIO.initQuickGun}) do
+function main() pcall(AFH_DIAGNOSTICS.stage, 'waiting_samp') while not isSampLoaded() or not
+isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end pcall(AFH_DIAGNOSTICS.stage, 'initializing_addons') check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initGraffiti, NIO.initTaxi, NIO.initCombat, NIO.initQuickGun}) do
     local ok, err = pcall(initAddon)
     if not ok then print('[Anti-Farm Helper] Addon startup: ' .. tostring(err)) end
 end if settings.general.fraction_mode == '' then repeat wait(0) until
@@ -6291,13 +6595,17 @@ MONET_GTASA_BASE then
 -- monetloader x32 fpsunlock by @bymaga0
 memory.setint8(MONET_GTASA_BASE + 0x5E49EE, 0x00, true) memory.setint8(MONET_GTASA_BASE + 0x5E49EE + 1, 0xBF, true) end sampAddChatMessage('[Anti-Farm Helper] {ffffff}Загрузка хелпера успешно завершена!', message_color) show_notify('info',
 'Anti-Farm Helper', "Загрузка хелпера успешно завершена!", 3000) print('Полная загрузка хелпера успешно завершена!')
-    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.4 loaded') local keyMessage = (
+    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.5 loaded') local keyMessage = (
 hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или ') sampAddChatMessage('[Anti-Farm Helper] {ffffff}Для открытия меню хелпера ' .. (keyMessage or '') ..
 'введите команду ' .. message_color_hex .. '/helper', message_color) if IS_MOBILE and modules.player.data.nick ~= '' then CHECK_ID = true sampSendChat('/id ' .. modules.player.data.nick) end
+    pcall(AFH_DIAGNOSTICS.stage, 'running')
+    pcall(AFH_DIAGNOSTICS.notify)
     AFH_UPDATER.check('', true)
     while true do wait(0)
     if NIO.X.reload then reload_script=true thisScript():reload() return end
     AFH_UPDATER.tick()
+    AFH_DIAGNOSTICS.tick()
+    NIO.tickIntegrated('taxi'); NIO.tickIntegrated('combat')
     NIO.X.tick()
     if isKeyJustPressed(0x7B) then
 -- F12
@@ -6948,6 +7256,7 @@ command.cmd .. " " .. cmd_arg) return end end sampAddChatMessage('[Anti-Farm Hel
     if not started then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Уже выполняется другая RP-последовательность. Дождитесь её завершения.', message_color) end
     return started
 end function initialize_commands()
+ sampRegisterChatCommand('afhcrash', function() pcall(AFH_DIAGNOSTICS.openFolder) end)
 sampRegisterChatCommand('afhrequests',NIO.X.showRequests)
 sampRegisterChatCommand('afhlab',function() NIO.X.openLab(1) end)
 sampRegisterChatCommand('afhprofile',function() NIO.X.openLab(5) end)
@@ -8528,6 +8837,7 @@ NIO.ServerMessages.byMode = {
 }
 
 function sampev.onServerMessage(color, text)
+    if NIO.taxi then pcall(NIO.taxi.onServerMessage, color, text) end
     local hide_ad = NIO.chatFilter and settings.general.hide_chat_ads ~= false and NIO.chatFilter.shouldHide(text, color)
     local clean_feature_text = clean_server_text(text)
     NIO.X.message(clean_feature_text)
@@ -9003,7 +9313,7 @@ numberlen = raknetBitStreamReadInt8(bs) if not carId or not numberlen or numberl
 or 0, number = plate_number or "", region = numType or "", } end if IS_MOBILE then if cmd == 84 then local unk1 = raknetBitStreamReadInt8(bs) local unk2 = raknetBitStreamReadInt8(bs) local len = raknetBitStreamReadInt16(bs) local encoded =
 raknetBitStreamReadInt8(bs) local string = encoded == 0 and raknetBitStreamReadString(bs, len) or raknetBitStreamDecodeString(bs, len + encoded) if MODULE.DEBUG then sampAddChatMessage('[ReceivePacket] {ffffff}' .. string, message_color) print(
 "[ReceivePacket] " .. string) end end else if cmd == 17 then raknetBitStreamIgnoreBits(bs, 32) local length = raknetBitStreamReadInt16(bs) local encoded = raknetBitStreamReadInt8(bs) local cmd = (encoded ~= 0) and raknetBitStreamDecodeString(bs,
-length + encoded) or raknetBitStreamReadString(bs, length) if MODULE.DEBUG then sampAddChatMessage('[ReceivePacket] {ffffff}' .. cmd, message_color) print("[ReceivePacket] " .. cmd) end if (cmd:find('findGame') and cmd:find(' документов","Найдите '))
+length + encoded) or raknetBitStreamReadString(bs, length) if NIO.taxi and type(cmd)=='string' then local ok,err=pcall(NIO.taxi.onCEF,cmd) if not ok then print('[Taxi Helper] CEF: '..tostring(err)) end end if MODULE.DEBUG then sampAddChatMessage('[ReceivePacket] {ffffff}' .. cmd, message_color) print("[ReceivePacket] " .. cmd) end if (cmd:find('findGame') and cmd:find(' документов","Найдите '))
 then local auto_find_game_enabled = settings.features and settings.features.auto_find_game if ((not isMode('ins')) or (isMode('ins') and (settings.ins.hint_in_sort or auto_find_game_enabled))) then local find = cmd:match('%[.+%[(.+)%]%]') local nums
 = {} if not find then return end for n in find:gmatch("%d+") do table.insert(nums, tonumber(n)) end table.sort(nums) for i = 1, #nums do nums[i] = nums[i] + 1 end local result = table.concat(nums, ", ") sampAddChatMessage(
 "[Anti-Farm Helper | Ассистент] {ffffff}Правильные конверты: " .. result .. ". Считать их нужно слева направо", message_color) sampShowDialog(897124, 'Anti-Farm Helper - Ассистент', "Правильные конверты: " .. result ..
@@ -9578,7 +9888,7 @@ fa.TRIANGLE_EXCLAMATION .. '##delete_helper', _, imgui.WindowFlags.NoResize + im
 'Также будут удалены все настройки и команды.') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Отмена##cancel_delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end imgui.SameLine() if
 AFH_UI.Components.Button(fa.TRASH_CAN .. u8' Удалить##delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then delete_helper_data(true) end AFH_UI.Components.End() end end imgui.EndChild() end imgui.EndTabItem() end
 if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
-    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl and not MODULE.Main.openGraffiti
+    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl and not MODULE.Main.openGraffiti and not MODULE.Main.openTaxi
     MODULE.Main.openExtras = false
     MODULE.Main._root_tab = 'extras'
     if AFH_UI.Components.BeginTabBar('##AFH_EXTRA_TABS') then
@@ -9609,6 +9919,12 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
             else AFH_ADDONS.draw('graffiti_helper') end
             imgui.EndTabItem()
         end
+        if AFH_ADDONS.installed('taxi_helper') and AFH_UI.Components.BeginTabItem('Taxi Helper', nil, MODULE.Main.openTaxi and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
+            MODULE.Main.openTaxi = false
+            AFH_ADDONS.manage('taxi_helper', 'Taxi Helper')
+            if NIO.taxi then NIO.taxi.drawTab() else AFH_ADDONS.draw('taxi_helper') end
+            imgui.EndTabItem()
+        end
         if AFH_ADDONS.installed('chat_filter') and AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
             AFH_ADDONS.manage('chat_filter', 'Chat Cliner')
             if NIO.chatFilter then NIO.chatFilter.draw() else AFH_ADDONS.draw('chat_filter') end
@@ -9619,7 +9935,7 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
                 local any = false
                 for _, module in ipairs({
                     {'reminder', 'Напоминалка'}, {'fast_map', 'Fast Map'},
-                    {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}, {'chat_filter', 'Chat Cliner'}
+                    {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}, {'chat_filter', 'Chat Cliner'}, {'taxi_helper', 'Taxi Helper'}
                 }) do
                     local id, title = module[1], module[2]
                     if not AFH_ADDONS.installed(id) then
@@ -9706,9 +10022,9 @@ local buttonSize = imgui.ImVec2(value.size.x * settings.ui.dpi, value.size.y * s
 NIO_THEME.inset_reflection(imgui.GetCursorScreenPos(), buttonSize, imgui.GetStyle().Alpha)
 if AFH_UI.Components.Button(iconTextFormat(value), buttonSize)
 then NIO.Command.process(value.action) end local posX, posY = imgui.GetWindowPos().x, imgui.GetWindowPos().y if posX ~= value.pos.x or posY ~= value.pos.y then value.pos.x = posX value.pos.y = posY queue_module_save('buttons', 450) end AFH_UI.Components.End() end ) end end
-function render_assist_item(name, description, tbl, key, isVip, func, persist_fn) local valid_tbl = type(tbl) == 'table' if not valid_tbl then tbl = {} end imgui.Separator() imgui.Columns(3) if tbl and tbl[key] then imgui.CenterColumnText(nioUiUtf8(
+function render_assist_item(name, description, tbl, key, isVip, func, persist_fn, popup_fn) local valid_tbl = type(tbl) == 'table' if not valid_tbl then tbl = {} end imgui.Separator() imgui.Columns(3) if tbl and tbl[key] then imgui.CenterColumnText(nioUiUtf8(
 name)) else imgui.CenterColumnTextDisabled(nioUiUtf8(name)) end imgui.NextColumn() imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) if AFH_UI.Components.BeginPopupModal(fa.CIRCLE_INFO .. ' ' .. nioUiUtf8(name)
-.. ' ' .. fa.CIRCLE_INFO, _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then change_dpi() imgui.TextWrapped(nioUiUtf8(description)) imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Закрыть', imgui.ImVec2(500 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end AFH_UI.Components.EndPopup() end if imgui.CenterColumnSmallButton(u8('Посмотреть##' .. name .. key)) then imgui.OpenPopup(fa.
+.. ' ' .. fa.CIRCLE_INFO, _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then change_dpi() if type(popup_fn)=='function' then popup_fn() else imgui.TextWrapped(nioUiUtf8(description)) end imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Закрыть', imgui.ImVec2(500 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end AFH_UI.Components.EndPopup() end if imgui.CenterColumnSmallButton(u8('Посмотреть##' .. name .. key)) then imgui.OpenPopup(fa.
 CIRCLE_INFO .. ' ' .. nioUiUtf8(name) .. ' ' .. fa.CIRCLE_INFO) end imgui.NextColumn() if imgui.CenterColumnSmallButton((((tbl and tbl[key]) and fa.TOGGLE_ON or fa.TOGGLE_OFF) .. '##' .. name .. key)) then tbl[key] = not tbl[key] if type(persist_fn)
 == 'function' then persist_fn() else save_settings() end end if imgui.IsItemHovered() then local label = (tbl and tbl[key]) and ('Отключить') or ('Включить') AFH_UI.Components.SetTooltip(nioUiUtf8(label)) end if func and tbl and tbl[key] then imgui.SameLine() if
 AFH_UI.Components.SmallButton(fa.GEAR .. '##' .. name) then func() end if imgui.IsItemHovered() then AFH_UI.Components.SetTooltip(u8("Настроить")) end end imgui.Columns(1) end function first_render_assist_gui() imgui.Columns(3) imgui.CenterColumnText(u8("Функция Ассистента"
@@ -9718,6 +10034,7 @@ settings.chase_hud, "enabled" ) render_assist_item( "HUD таймер обреза", "Включа
 "hud_enabled", false, nil, OBREZ_TIMER.save )
 render_assist_item("HUD таймер траксы", "Показывает двухминутную перезарядку после активации арбалета. При открытом меню панель можно перемещать мышью.",
     TRAKSA_TIMER, "hud_enabled", false, nil, TRAKSA_TIMER.save)
+NIO.drawCombatRow()
 if memory_ok then render_assist_item( "Цветной прицел",
 "Цветной прицел с двумя режимами: обычный и при наведении на игрока / NPC\nДополнительно может учитывать дальность оружия для проверки попадания\nОтображает дистанцию до цели для оценки возможности стрельбы\nЕсть поддержка легендарной нашивки (+8 к дальности стрельбы)\n\nДля настройки используйте кнопку шестерёнки справа."
 , settings.general, "crosshair", false, function() MODULE.Crosshair.Window[0] = true NIO_ANIM.close(MODULE.Main.Window, 'window:Main') end ) end render_assist_item( "Кастомный ScoreBoard",
@@ -13132,6 +13449,6 @@ end)()
 end)()
 
 
-function onScriptTerminate(script, game_quit) if script == thisScript() then if NIO.genrlDestroy then pcall(NIO.genrlDestroy) end if NIO.X.dirty then save_settings() end NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end if script == thisScript() and not game_quit and not reload_script then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!', message_color) if not IS_MOBILE then
+function onScriptTerminate(script, game_quit) if script == thisScript() then pcall(AFH_DIAGNOSTICS.finish, game_quit or reload_script) end if script == thisScript() then if NIO.taxi then pcall(NIO.taxi.destroy) end if NIO.combat then pcall(NIO.combat.destroy) end if NIO.genrlDestroy then pcall(NIO.genrlDestroy) end if NIO.X.dirty then save_settings() end NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end if script == thisScript() and not game_quit and not reload_script then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Хелпер неожиданно выгружен. Отчёты: moonloader/AFHCrashLogs (после загрузки /afhcrash).', message_color) if not IS_MOBILE then
 sampAddChatMessage('[Anti-Farm Helper] {ffffff}Используйте ' .. message_color_hex .. 'CTRL {ffffff}+ ' .. message_color_hex .. 'R {ffffff}чтобы перезапустить хелпер.', message_color) end end end
 -- AFH file complete
