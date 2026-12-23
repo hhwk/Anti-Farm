@@ -91,7 +91,7 @@ package.preload['lib.afh_diagnostics'] = function()
     local function parse(data)
         local t={}
         for k,v in tostring(data or ''):gmatch('([%w_]+)=([^\r\n]+)') do t[k]=v end
-        if not (t.id and t.id:match('^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-%x+$') and t.version and t.version:match('^%d+%.%d+%.%d+$')) then return end
+        if not (t.id and t.id:match('^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-%x+$') and t.version and (t.version:match('^%d+%.%d+%.%d+$') or t.version:match('^%d+%.%d+%.%d+%.%d+$'))) then return end
         t.offset=math.max(0,tonumber(t.offset) or 0)
         return t
     end
@@ -475,13 +475,13 @@ end
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
 --============================================================================================
-script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
+script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6.1") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
 'moonloader').font_flag require('lib.moonloader') local imgui = require('lib.afh_ui_compat') local AFH_UI = require 'lib.afh_ui_core'
 -- Guard SAMP natives used by render callbacks and startup code.
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.6'
+    local AFH_UPDATE_VERSION = '1.8.6.1'
     AFH_DIAGNOSTICS = require('lib.afh_diagnostics')
     pcall(AFH_DIAGNOSTICS.start, worked_dir, AFH_UPDATE_VERSION)
     local backupCreated = {}
@@ -494,9 +494,10 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     end
     local function parse(version)
         if type(version) ~= 'string' then return nil end
-        local a, b, c = version:match('^(%d+)%.(%d+)%.(%d+)$')
+        local a, b, c, d = version:match('^(%d+)%.(%d+)%.(%d+)%.(%d+)$')
+        if not a then a, b, c = version:match('^(%d+)%.(%d+)%.(%d+)$') end
         if not a then return nil end
-        return {tonumber(a), tonumber(b), tonumber(c)}
+        return {tonumber(a), tonumber(b), tonumber(c), tonumber(d) or 0}
     end
     local function versionOf(source)
         local version = source:match("local%s+AFH_UPDATE_VERSION%s*=%s*['\"]([%d%.]+)['\"]")
@@ -505,7 +506,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     local function compare(left, right)
         local a, b = parse(left), parse(right)
         if not a or not b then return nil end
-        for i = 1, 3 do
+        for i = 1, 4 do
             if a[i] > b[i] then return 1 end
             if a[i] < b[i] then return -1 end
         end
@@ -610,6 +611,14 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         return body
     end
 
+    -- Effil 0.1.0 calls the worker without a protected Lua frame on some builds.
+    -- Keep initialization (including require/FFI) and return handling inside pcall.
+    local function protectedFetchUpdate(host, path, limit)
+        local ok, data, err = pcall(fetchUpdate, host, path, limit)
+        if ok then return data, err end
+        return nil, 'Updater worker initialization failed'
+    end
+
     local manifestPath = '/hhwk/Anti-Farm/main/afh-update.json'
     local request, job, reloadAt
     local addonStatus = {}
@@ -671,7 +680,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
         local entry = type(manifest.addons) == 'table' and manifest.addons[id]
         if type(entry) ~= 'table' or entry.api ~= 1 or type(entry.sha256) ~= 'string'
             or #entry.sha256 ~= 64 or entry.sha256:find('[^%x]')
-            or (entry.version ~= nil and not parse(entry.version)) then
+            or (entry.version ~= nil and (type(entry.version) ~= 'string' or not entry.version:match('^%d+%.%d+%.%d+$'))) then
             error('Некорректная запись дополнения ' .. id, 0)
         end
         entry.sha256 = entry.sha256:lower()
@@ -909,7 +918,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
             end
             log(request.kind .. ' starting')
             local ok, worker = pcall(function()
-                return require('effil').thread(fetchUpdate)(UPDATE_HOST, path .. '?nocache=' .. os.time(), limit)
+                return require('effil').thread(protectedFetchUpdate)(UPDATE_HOST, path .. '?nocache=' .. os.time(), limit)
             end)
             if ok then
                 job = worker
@@ -2486,10 +2495,12 @@ type(text) ~= 'string' then return nil end local ok, decoded = pcall(function() 
 items) ~= 'table' then return {} end depth = depth or 0 ancestors = ancestors or {} if depth > 16 or ancestors[items] then return {} end ancestors[items] = true for i = #items, 1, -1 do local item = items[i] if type(item) ~= 'table' then table.remove(items, i) else if type(item.name) ~= 'string' then local ok, name = pcall(tostring, item.name) item.name = (ok and item.name ~= nil and type(name) == 'string' and name ~= '') and name or ('Item ' .. tostring(i)) elseif item.name == '' then item.name
 = 'Item ' .. tostring(i) end if #item.name > 256 then item.name = item.name:sub(1, 256) end if type(item.icon) ~= 'string' or #item.icon > 80 then item.icon = '' end if type(item.next) == 'table' then if depth >= 16 or ancestors[item.next] then item.
 next = {} else nioPieSanitizeMenu(item.next, depth + 1, ancestors) end item.action = nil else item.next = nil if type(item.action) ~= 'string' then item.action = '' end if #item.action > 2048 then item.action = item.action:sub(1, 2048) end end end
-end ancestors[items] = nil return items end local ffi = require('ffi') local effil = require('effil') local function load_fa_for_courier() local fa_path = worked_dir .. '/lib/fAwesome6_solid.lua' local file = io.open(fa_path, 'rb') if not file then
+end ancestors[items] = nil return items end local ffi = require('ffi') local function load_fa_for_courier() local fa_path = worked_dir .. '/lib/fAwesome6_solid.lua' local file = io.open(fa_path, 'rb') if not file then
 print('[Anti-Farm Helper] fAwesome6_solid.lua not found: ' .. fa_path) return require('fAwesome6_solid') end local source = file:read('*a') file:close() local marker =
 "imgui.GetIO().Fonts:AddFontFromFileTTF('trebucbd.ttf', fontsize or 14.0, nil, glyph_ranges)" local pos = source:find(marker, 1, true) if not pos then print('[Anti-Farm Helper] fAwesome6_solid.lua format not recognized; using original module.')
 return require('fAwesome6_solid') end source = source:sub(1, pos - 1) .. "    -- Anti-Farm Helper: helper supplies the base font; FA6 is merge-only.\n    " .. source:sub(pos + #marker) -- Keep FA glyph ranges alive until atlas builds/rebuilds; ImGui stores a raw pointer.
+-- Font icons do not need supersampling; repeated merges otherwise inflate the atlas.
+source = source:gsub("config%.MergeMode = true", "config.MergeMode = true\n    config.OversampleH = 1\n    config.OversampleV = 1", 1)
 local range_decl = "local iconRanges = imgui.new.ImWchar[3](0xe005, 0xf8ff, 0)"
 local range_pos = source:find(range_decl, 1, true)
 if range_pos then
@@ -6568,7 +6579,7 @@ MONET_GTASA_BASE then
 -- monetloader x32 fpsunlock by @bymaga0
 memory.setint8(MONET_GTASA_BASE + 0x5E49EE, 0x00, true) memory.setint8(MONET_GTASA_BASE + 0x5E49EE + 1, 0xBF, true) end sampAddChatMessage('[Anti-Farm Helper] {ffffff}Загрузка хелпера успешно завершена!', message_color) show_notify('info',
 'Anti-Farm Helper', "Загрузка хелпера успешно завершена!", 3000) print('Полная загрузка хелпера успешно завершена!')
-    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.5 loaded') local keyMessage = (
+    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.6.1 loaded') local keyMessage = (
 hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или ') sampAddChatMessage('[Anti-Farm Helper] {ffffff}Для открытия меню хелпера ' .. (keyMessage or '') ..
 'введите команду ' .. message_color_hex .. '/helper', message_color) if IS_MOBILE and modules.player.data.nick ~= '' then CHECK_ID = true sampSendChat('/id ' .. modules.player.data.nick) end
     pcall(AFH_DIAGNOSTICS.stage, 'running')
@@ -9459,8 +9470,14 @@ hovered = imgui.IsItemHovered() st.h = T.approach(st.h, hovered and 1 or 0, 12, 
 rgb_command(arg) arg = tostring(arg or ''):gsub('^%s+', ''):gsub('%s+$', '') local cmd, rest = arg:match('^(%S+)%s*(.*)$') cmd = (cmd or ''):lower() local function say(text) sampAddChatMessage('[Anti-Farm Helper] {ffffff}' .. text, message_color) end
 if cmd == 'on' or cmd == 'off' then settings.ui.rgb_enabled = (cmd == 'on') save_settings() say(settings.ui.rgb_enabled and 'RGB-подсветка включена.' or 'RGB-подсветка выключена.') elseif cmd == 'speed' and tonumber(rest) then settings.ui.rgb_speed =
 math.max(0.005, math.min(0.70, tonumber(rest))) save_settings() say('Скорость RGB: ' .. settings.ui.rgb_speed) elseif cmd == 'glow' and tonumber(rest) then settings.ui.rgb_glow = math.max(0.0, math.min(1.6, tonumber(rest))) save_settings() say(
-'Сила свечения: ' .. settings.ui.rgb_glow) else say('/afhrgb on | off | speed 0.005-0.70 | glow 0-1.6') end end imgui.OnInitialize(function() imgui.GetIO().IniFilename = nil imgui.GetIO().Fonts:Clear() local glyph_ranges = imgui.GetIO().Fonts:
-GetGlyphRangesCyrillic() local uiFontSize = math.max(10, NIO_THEME.px(16 * settings.ui.dpi)) local function font_config() local ok, cfg = pcall(imgui.ImFontConfig) if not ok then return nil end cfg.OversampleH = 4 cfg.OversampleV = 3 cfg.PixelSnapH =
+'Сила свечения: ' .. settings.ui.rgb_glow) else say('/afhrgb on | off | speed 0.005-0.70 | glow 0-1.6') end end imgui.OnInitialize(function() imgui.GetIO().IniFilename = nil imgui.GetIO().Fonts:Clear()
+if not IS_MOBILE then
+    -- Avoid wasting memory on unused rows when the atlas is rounded to a power of two.
+    local atlas = imgui.GetIO().Fonts
+    atlas.Flags = bit.bor(atlas.Flags, imgui.lib.ImFontAtlasFlags_NoPowerOfTwoHeight)
+end
+local glyph_ranges = imgui.GetIO().Fonts:
+GetGlyphRangesCyrillic() local uiFontSize = math.max(10, NIO_THEME.px(16 * settings.ui.dpi)) local function font_config() local ok, cfg = pcall(imgui.ImFontConfig) if not ok then return nil end cfg.OversampleH = 2 cfg.OversampleV = 1 cfg.PixelSnapH =
 false cfg.RasterizerMultiply = 1.05 return cfg end local ui_font_dir = IS_MOBILE and (worked_dir .. '/lib/') or (getFolderPath(0x14) .. '/') local candidates = { {ui_font_dir .. 'segoeuib.ttf', 'Segoe UI Bold'}, {ui_font_dir .. 'tahomabd.ttf',
 'Tahoma Bold'}, {ui_font_dir .. 'arialbd.ttf', 'Arial Bold'}, {ui_font_dir .. 'Roboto-Bold.ttf', 'Roboto Bold'}, {ui_font_dir .. 'segoeui.ttf', 'Segoe UI (fallback)'}, {ui_font_dir .. 'tahoma.ttf', 'Tahoma (fallback)'}, } if IS_MOBILE then table.
 insert(candidates, 1, {'/system/fonts/Roboto-Bold.ttf', 'Roboto Bold'}) candidates[#candidates + 1] = {'/system/fonts/NotoSans-Bold.ttf', 'Noto Sans Bold'} candidates[#candidates + 1] = {'/system/fonts/Roboto-Regular.ttf', 'Roboto (fallback)'} end
@@ -9498,7 +9515,39 @@ then notify_icon_font = last_font end end end NIO_THEME.fonts.notify_icon = noti
 , 300 * math.max(0.5, settings.ui.dpi)) / 300 local function pie_font(size, with_icons) local font, pixels = make_font(size * pie_scale / math.max(0.1, settings.ui.dpi)) if with_icons and font ~= MODULE.FONT then local ok, err = pcall(fa.Init, pixels
 ) if not ok then print('[Anti-Farm Helper] Pie font merge failed: ' .. tostring(err)) return NIO_THEME.icon_font or MODULE.FONT end local last_ok, last_font = pcall(function() local all = imgui.GetIO().Fonts.Fonts return all.Size > 0 and all.Data[all
 .Size - 1] or nil end) if last_ok and last_font then font = last_font end end return font end NIO_THEME.fonts.pie_label = pie_font(18, false) NIO_THEME.fonts.pie_center_label = NIO_THEME.fonts.pie_label NIO_THEME.fonts.pie_icon = pie_font(28, true)
-NIO_THEME.fonts.pie_center_icon = pie_font(38, true) imgui.GetIO().FontDefault = MODULE.FONT settings.ui.theme = 6 MODULE.Main.theme[0] = 6 NIO_SIMPLE_UI.apply_style() imgui.GetIO().ConfigFlags = imgui.ConfigFlags.NoMouseCursorChange function
+NIO_THEME.fonts.pie_center_icon = pie_font(38, true) imgui.GetIO().FontDefault = MODULE.FONT
+-- Upload before the first frame while the atlas is unlocked.
+if not IS_MOBILE and type(imgui.CreateFontsTexture) == 'function' then
+    local atlas = imgui.GetIO().Fonts
+    local function uploadFonts(label)
+        local ok, uploaded = pcall(imgui.CreateFontsTexture)
+        local ready = ok and uploaded ~= false and atlas.TexID ~= nil
+        print(string.format('[Anti-Farm Helper] Font atlas %s %dx%d, texture=%s',
+            label, tonumber(atlas.TexWidth), tonumber(atlas.TexHeight), tostring(ready)))
+        if not ok then print('[Anti-Farm Helper] Font texture upload failed: '..tostring(uploaded)) end
+        return ready
+    end
+    if not uploadFonts('full') then
+        -- A busy 32-bit game can run out of contiguous memory for the full atlas.
+        -- Rebuild a shared font with Cyrillic and all icons, then refresh every font reference.
+        pcall(imgui.InvalidateFontsTexture)
+        atlas:Clear()
+        atlas.Flags = bit.band(atlas.Flags, bit.bnot(imgui.lib.ImFontAtlasFlags_NoPowerOfTwoHeight))
+        MODULE.FONT = nil
+        MODULE.FONT = make_font(16) or atlas:AddFontDefault()
+        pcall(fa.Init, uiFontSize)
+        NIO_THEME.body_font = MODULE.FONT
+        NIO_THEME.icon_font = MODULE.FONT
+        for key in pairs(NIO_THEME.fonts) do NIO_THEME.fonts[key] = MODULE.FONT end
+        TARGET_HUD.id_font, TARGET_HUD.font = MODULE.FONT, MODULE.FONT
+        NIO_THEME.target_font_size = uiFontSize
+        NIO_THEME.notify_font_size, NIO_THEME.notify_title_font_size = uiFontSize, uiFontSize
+        NIO_THEME.chase_font_size = uiFontSize
+        imgui.GetIO().FontDefault = MODULE.FONT
+        uploadFonts('fallback')
+    end
+end
+settings.ui.theme = 6 MODULE.Main.theme[0] = 6 NIO_SIMPLE_UI.apply_style() imgui.GetIO().ConfigFlags = imgui.ConfigFlags.NoMouseCursorChange function
 TextEditCallback(data) if data.CursorPos ~= MODULE.INPUT.CURSOR_POS or data.SelectionStart ~= MODULE.INPUT.SELECTION_START or data.SelectionEnd ~= MODULE.INPUT.SELECTION_END then MODULE.INPUT.USER_MOVED_CURSOR = true end MODULE.INPUT.CURSOR_POS =
 data.CursorPos MODULE.INPUT.SELECTION_START = data.SelectionStart MODULE.INPUT.SELECTION_END = data.SelectionEnd return 0 end TextEditCallback = ffi.cast('int (*)(ImGuiInputTextCallbackData* data)', TextEditCallback) end) imgui.OnFrame( function()
 return MODULE.Initial.Window[0] end, function(player) imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5)) AFH_UI.Components.Begin(fa.GEARS .. u8' Первичная настройка хелпера ' .. fa.GEARS, MODULE.Initial.Window,
