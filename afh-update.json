@@ -1,8 +1,8 @@
 {
-  "version": "1.8.5",
+  "version": "1.8.6",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "76b5b524e48c91f745fc8c7db0c181874a0aadb57f4a830ade1a61c95594178d",
-  "changelog": "Считайте заработок, ларцы, монеты и чаевые в Taxi Helper через /taxi help.\nНастраивайте отображение здоровья, брони и патронов через вкладку «Фракция».\nОткрывайте сохранённые отчёты о сбоях скрипта через /afhcrash.",
+  "sha256": "cf8749a60e4c9a1f17de80efaf2722d63dbec188d2ab596b2228d5a067c0955b",
+  "changelog": "Исправлено создание ложных отчётов о сбоях при перезапуске через Ctrl+R.\nУлучшена стабильность обработки CEF-пакетов и уведомлений.\nTaxi Helper удалён из списка дополнений.",
   "addons": {
     "chat_filter": {
       "api": 1,
@@ -28,11 +28,6 @@
       "api": 1,
       "version": "1.0.0",
       "sha256": "1a99aa8e29c564b3ca16c203a69ef344ec1a5847725e72a19096390fe3d687b8"
-    },
-    "taxi_helper": {
-      "api": 1,
-      "version": "1.1.6",
-      "sha256": "d2cffc0cc8cfe795e3cfa38625785a1a26df1eb52a87ff66147c6269027eeae9"
     },
     "combat_hud": {
       "api": 1,

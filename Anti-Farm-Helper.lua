@@ -157,10 +157,10 @@ package.preload['lib.afh_diagnostics'] = function()
         end)
         if not ok then print('[Anti-Farm Helper] Crash report cleanup failed: '..tostring(err)) end
     end
-    local function report(old, reason)
+    local function report(old, reason, trace)
         local filename='crash-'..old.id..'.txt'
         local path=directory..'/'..filename
-        local trace=getLog(old)
+        trace=trace or getLog(old)
         -- If the earlier report already has a trace, don't overwrite it after log rotation.
         if trace=='' and read(path,32768) then return filename end
         local lines={ 'Anti-Farm Helper diagnostic report', 'Version: '..old.version,
@@ -175,9 +175,14 @@ package.preload['lib.afh_diagnostics'] = function()
         if not doesDirectoryExist(directory) then createDirectory(directory) end
         local previous=parse(read(marker,4096))
         if previous then
-            recovered=report(previous, previous.status=='unexpected' and 'unexpected script unload' or 'previous session did not finish normally')
-            -- Preserve the previous marker if writing its report failed.
-            if not recovered then pruneReports(); print('[Anti-Farm Helper] Crash report could not be saved'); return false end
+            local trace=getLog(previous)
+            -- An external reload calls onScriptTerminate without setting reload_script.
+            -- Only report a completed unload if the log confirms an error (possibly flushed later).
+            if previous.status~='pending' or trace~='' or read(directory..'/crash-'..previous.id..'.txt',1) then
+                local reason=previous.status=='active' and 'previous session did not finish normally' or 'unexpected script unload'
+                recovered=report(previous,reason,trace)
+                if not recovered then pruneReports(); print('[Anti-Farm Helper] Crash report could not be saved'); return false end
+            end
         end
         pruneReports()
         if recovered and not read(directory..'/'..recovered,1) then recovered=nil end
@@ -205,8 +210,10 @@ package.preload['lib.afh_diagnostics'] = function()
     function M.finish(expected)
         if not session then return end
         if expected then os.remove(marker); session=nil; return end
-        session.status='unexpected'; session.last_seen=os.date('%Y-%m-%d %H:%M:%S'); persist()
-        local filename=report(session,'unexpected script unload')
+        session.status='pending'; session.last_seen=os.date('%Y-%m-%d %H:%M:%S'); persist()
+        local trace=getLog(session)
+        if trace=='' then session=nil; return end
+        local filename=report(session,'unexpected script unload',trace)
         if filename then
             pruneReports()
             pcall(sampAddChatMessage,'[Anti-Farm Helper] Диагностика: moonloader/AFHCrashLogs/'..filename,-1)
@@ -468,13 +475,13 @@ end
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
 --============================================================================================
-script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.5") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
+script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
 'moonloader').font_flag require('lib.moonloader') local imgui = require('lib.afh_ui_compat') local AFH_UI = require 'lib.afh_ui_core'
 -- Guard SAMP natives used by render callbacks and startup code.
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.5'
+    local AFH_UPDATE_VERSION = '1.8.6'
     AFH_DIAGNOSTICS = require('lib.afh_diagnostics')
     pcall(AFH_DIAGNOSTICS.start, worked_dir, AFH_UPDATE_VERSION)
     local backupCreated = {}
@@ -645,7 +652,7 @@ local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pca
     local addons = {
         {'reminder', 'Reminder'}, {'fast_map', 'Fast Map'}, {'chat_filter', 'Chat Cliner'},
         {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'},
-        {'taxi_helper', 'Taxi Helper'}, {'combat_hud', 'Combat HUD'}
+        {'combat_hud', 'Combat HUD'}
     }
     local function cleanupBackups()
         local ok, err = pcall(function()
@@ -2495,7 +2502,7 @@ local chunk, err = loadstring(source, '@' .. fa_path) if not
 chunk then print('[Anti-Farm Helper] Could not load patched fAwesome6_solid.lua: ' .. tostring(err)) return require('fAwesome6_solid') end local ok, module = pcall(chunk) if not ok then print('[Anti-Farm Helper] Patched fAwesome6_solid.lua failed: '
 .. tostring(module)) return require('fAwesome6_solid') end return module end local fa = load_fa_for_courier() local sampev = require('samp.events')
 -- Arizona CEF packet bridge (kept outside the main chunk's local-variable register limit).
-do local acef_ok, acef_module = pcall(require, 'arizona-events') if acef_ok and type(acef_module) == 'table' then _G.AFH_ARIZONA_CEF = acef_module else _G.AFH_ARIZONA_CEF = nil end end local vkeys_ok, vkeys = pcall(require, 'vkeys') local dkjson_ok,
+local vkeys_ok, vkeys = pcall(require, 'vkeys') local dkjson_ok,
 dkjson = pcall(require, "dkjson") local memory_ok, memory = pcall(require, "memory") local sam_ok, sam = pcall(require, "SAMemory") local widgets_ok, widgets = pcall(require, 'widgets') local monet_ok, moon_monet = pcall(require, 'MoonMonet') local
 hotkey_ok, hotkey = pcall(require, 'mimgui_hotkeys') local blur_ok, mimgui_blur = pcall(require, 'mimgui_blur') local pie_ok, pie = pcall(require, IS_MOBILE and 'imgui_piemenu' or 'mimgui_piemenu_mod') local sizeX, sizeY = getScreenResolution() local
 sx, sy = sizeX, sizeY print('Библиотеки успешно подключены!') local NIO = { MAX_PLAYER_ID = 1004, Target = {}, Chat = {}, Command = {}, Thread = {}, FastWanted = {}, RP = { owner = nil } } function NIO.Chat.send(text) text = tostring(text or '') if text == '' then return false end
@@ -4134,16 +4141,14 @@ function NIO.Notify.fromArizonaCEF(packet)
     local event = tostring(packet.event or '')
     local payload = type(packet.json) == 'table' and packet.json or nil
 
-    -- arizona-events first gives us the raw onArizonaDisplay packet.text.
-    -- Decode the packet through the library instead of parsing escaped JS/JSON with a regex.
+    -- Decode only the display event used by the notification UI.
     if event ~= target_event or type(payload) ~= 'table' then
-        if event ~= target_event and (raw == '' or not raw:find(target_event, 1, true)) then return false end
-        local acef = rawget(_G, 'AFH_ARIZONA_CEF')
-        if not acef or type(acef.decode) ~= 'function' then return false end
-        local decoded_ok, decoded = pcall(acef.decode, packet)
-        if not decoded_ok or decoded ~= true then return false end
-        event = tostring(packet.event or '')
-        payload = type(packet.json) == 'table' and packet.json or nil
+        if not raw:find(target_event, 1, true) then return false end
+        local name, json = raw:match("^window.executeEvent%('(.-)', .(.+).%);$")
+        if name ~= target_event then return false end
+        local decoded_ok, decoded = pcall(decodeJson, json)
+        if not decoded_ok or type(decoded) ~= 'table' then return false end
+        event, payload = name, decoded
     end
 
     if event ~= target_event or type(payload) ~= 'table' then return false end
@@ -4158,8 +4163,6 @@ function NIO.Notify.fromArizonaCEF(packet)
 
     return N.push({kind = kind, title = title, text = body, duration = tonumber(payload[4] or payload.duration or payload.time) or 5000, src = 'arizona-cef'})
 end
--- Replace only successfully captured event.notify.initialize packets. arizona-events treats false as a packet cancel.
-if type(rawget(_G, 'AFH_ARIZONA_CEF')) == 'table' then function _G.AFH_ARIZONA_CEF.onArizonaDisplay(packet) local ok, captured = pcall(NIO.Notify.fromArizonaCEF, packet) if not ok then print('[Anti-Farm Helper] Arizona CEF notify capture error: ' .. tostring(captured)); return nil end if captured == true then return false end return nil end else print('[Anti-Farm Helper] Arizona CEF notifications are unavailable: install arizona-events in moonloader/lib.') end
 function NIO.Notify.fromServerMessage(color, text)
     local N = NIO.Notify
     if not N.enabled() then return false end
@@ -6132,7 +6135,6 @@ end
 do
 -- Optional modules are loaded by Anti-Farm, in its Lua state.
 local addonSpecs = {
-    taxi_helper = { modules = {'lib.afh_taxi_helper'}, description = 'Taxi Helper ведёт статистику заказов, заработка, рабочего времени и архив сессий.' },
     combat_hud = { modules = {'lib.afh_combat_hud'}, description = 'Combat HUD показывает ХП и броню персонажа и количество патронов над прицелом.' },
     graffiti_helper = { modules = {'lib.afh_graffiti_helper'},
         description = 'Graffiti Helper сканирует открытую карту граффити, показывает доступные для вашей банды точки и строит маршрут.' },
@@ -6411,35 +6413,6 @@ function NIO.Thefts.draw()
 end
 
 
-function NIO.initTaxi()
-    if not AFH_ADDONS.load('taxi_helper') then return end
-    assert(not doesFileExist(worked_dir .. '/ArizonaTaxiTracker.lua'), 'Disable standalone ArizonaTaxiTracker.lua')
-    assert(not sampIsChatCommandDefined or not sampIsChatCommandDefined('taxi'), '/taxi already in use')
-    local m = require('lib.afh_taxi_helper')
-    m.init({ui = AFH_UI.Components, theme = NIO_THEME,
-        currency = function()
-            local name = tostring(sampGetCurrentServerName() or ''):lower()
-            if name:find('vice city',1,true) or tostring(getServerNumber())=='200' then return 2 end
-            if name:find('arizona',1,true) then return 1 end
-            local number=tonumber(getServerNumber())
-            if number and number>0 and number~=200 then return 1 end
-        end,
-        spawned = function() return afhIsLocalPlayerSpawnedSafe() and not isGamePaused() end,
-        menuOpen = function() return MODULE.Main.Window[0] end,
-        open = function()
-            MODULE.Main.openExtras, MODULE.Main.openTaxi = true, true
-            MODULE.Main.openFastMap, MODULE.Main.openGenrl, MODULE.Main.openGraffiti = false, false, false
-            NIO_ANIM.open(MODULE.Main.Window, 'window:Main')
-        end})
-    NIO.taxi = m
-    for _, name in ipairs({'onConnectionClosed','onConnectionLost','onConnectionBanned','onSendClientJoin'}) do
-        local previous = sampev[name]
-        sampev[name] = function(...)
-            if NIO.taxi then pcall(NIO.taxi.disconnect) end
-            if previous then return previous(...) end
-        end
-    end
-end
 function NIO.initCombat()
     if not AFH_ADDONS.load('combat_hud') then return end
     assert(not doesFileExist(worked_dir .. '/GarouCombatHUD.lua'), 'Disable standalone GarouCombatHUD.lua')
@@ -6585,7 +6558,7 @@ function NIO.RP.bodycamReady()
     return afhIsLocalPlayerSpawnedSafe() and doesCharExist(PLAYER_PED) and not isCharDead(PLAYER_PED)
 end
 function main() pcall(AFH_DIAGNOSTICS.stage, 'waiting_samp') while not isSampLoaded() or not
-isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end pcall(AFH_DIAGNOSTICS.stage, 'initializing_addons') check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initGraffiti, NIO.initTaxi, NIO.initCombat, NIO.initQuickGun}) do
+isSampfuncsLoaded() do wait(100) end while not isSampAvailable() do wait(100) end if NIO.X.autoProfile() then reload_script=true thisScript():reload() return end pcall(AFH_DIAGNOSTICS.stage, 'initializing_addons') check_resources() smartPoliceLoadConfig() smartTimersLoad() OBREZ_TIMER.load() TRAKSA_TIMER.load() for _, initAddon in ipairs({NIO.initReminder, NIO.initFastMap, NIO.initChatFilter, NIO.initGenrl, NIO.initGraffiti, NIO.initCombat, NIO.initQuickGun}) do
     local ok, err = pcall(initAddon)
     if not ok then print('[Anti-Farm Helper] Addon startup: ' .. tostring(err)) end
 end if settings.general.fraction_mode == '' then repeat wait(0) until
@@ -6605,7 +6578,7 @@ hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. g
     if NIO.X.reload then reload_script=true thisScript():reload() return end
     AFH_UPDATER.tick()
     AFH_DIAGNOSTICS.tick()
-    NIO.tickIntegrated('taxi'); NIO.tickIntegrated('combat')
+    NIO.tickIntegrated('combat')
     NIO.X.tick()
     if isKeyJustPressed(0x7B) then
 -- F12
@@ -8837,7 +8810,6 @@ NIO.ServerMessages.byMode = {
 }
 
 function sampev.onServerMessage(color, text)
-    if NIO.taxi then pcall(NIO.taxi.onServerMessage, color, text) end
     local hide_ad = NIO.chatFilter and settings.general.hide_chat_ads ~= false and NIO.chatFilter.shouldHide(text, color)
     local clean_feature_text = clean_server_text(text)
     NIO.X.message(clean_feature_text)
@@ -9300,24 +9272,77 @@ getCharCoordinates(handle) local mx, my, mz = getCharCoordinates(PLAYER_PED) if 
 find_and_use_command('/bot {id}', id) else sampAddChatMessage('[Anti-Farm Helper] {ffffff}Подойдите к игроку ' .. nick .. ' и используйте команду /bot ' .. id, message_color) end elseif (IS_MOBILE and modules.commands.path:find('git')) then
 sampAddChatMessage('[Anti-Farm Helper] {ffffff}Подойдите к игроку ' .. nick .. ' и используйте команду /bot ' .. id, message_color) end end end end function sampev.onTogglePlayerControllable(controllable) if MODULE.CruiseControl.active and not
 controllable then MODULE.CruiseControl.active = false clearCharTasks(PLAYER_PED) if isCharInAnyCar(PLAYER_PED) then taskWarpCharIntoCarAsDriver(PLAYER_PED, storeCarCharIsInNoSave(PLAYER_PED)) end end end addEventHandler('onSendPacket', function(id,
-bs, priority, reliability, orderingChannel) if id == 220 then local idd = raknetBitStreamReadInt8(bs) local packettype = raknetBitStreamReadInt8(bs) if IS_MOBILE then local subtype = raknetBitStreamReadInt8(bs) if packettype == 66 or packettype == 63
-then if MODULE.DEBUG then local unr = raknetBitStreamGetNumberOfUnreadBits(bs) local unrs = {} for i = 1, 8, 1 do table.insert(unrs, raknetBitStreamReadInt8(bs)) end print('[SendPacket] 220 ' .. packettype .. ' ' .. subtype .. ' | Unread bits ' ..
+bs, priority, reliability, orderingChannel) if id == 220 and raknetBitStreamGetNumberOfUnreadBits(bs) >= 16 then local idd = raknetBitStreamReadInt8(bs) local packettype = raknetBitStreamReadInt8(bs) if IS_MOBILE then if raknetBitStreamGetNumberOfUnreadBits(bs) < 8 then return end local subtype = raknetBitStreamReadInt8(bs) if packettype == 66 or packettype == 63
+then if MODULE.DEBUG then local unr = raknetBitStreamGetNumberOfUnreadBits(bs) local unrs = {} for i = 1, math.min(8, math.floor(unr / 8)) do table.insert(unrs, raknetBitStreamReadInt8(bs)) end print('[SendPacket] 220 ' .. packettype .. ' ' .. subtype .. ' | Unread bits ' ..
 unr .. ' : ' .. table.concat(unrs, ' ')) sampAddChatMessage('[SendPacket] 220 ' .. packettype .. ' ' .. subtype .. ' | Unread bits ' .. unr .. ' : ' .. table.concat(unrs, ' '), message_color) end if settings.general.scoreboard and packettype == 66
-and subtype == 56 then MODULE.Scoreboard.Window[0] = not MODULE.Scoreboard.Window[0] return false end end else local strlen = raknetBitStreamReadInt16(bs) local str = raknetBitStreamReadString(bs, strlen) if packettype ~= 0 and packettype ~= 1 and #
+and subtype == 56 then MODULE.Scoreboard.Window[0] = not MODULE.Scoreboard.Window[0] return false end end elseif MODULE.DEBUG and raknetBitStreamGetNumberOfUnreadBits(bs) >= 16 then local strlen = raknetBitStreamReadInt16(bs) if not strlen or strlen < 0 or strlen * 8 > raknetBitStreamGetNumberOfUnreadBits(bs) then return end local ok, str = pcall(raknetBitStreamReadString, bs, strlen) if not ok or type(str) ~= 'string' then return end if packettype ~= 0 and packettype ~= 1 and #
 str > 2 then if MODULE.DEBUG then sampAddChatMessage('[SendPacket] {ffffff}' .. str, message_color) print("[SendPacket] " .. str) end end end end end)
 --============================================================================================
 -- [25 СЕТЕВЫЕ ПАКЕТЫ И ВСПОМОГАТЕЛЬНЫЕ СОБЫТИЯ]
 --============================================================================================
-addEventHandler('onReceivePacket', function(id, bs) if id == 220 then local id = raknetBitStreamReadInt8(bs) local cmd = raknetBitStreamReadInt8(bs) if cmd == 153 then local carId = raknetBitStreamReadInt16(bs) raknetBitStreamIgnoreBits(bs, 8) local
-numberlen = raknetBitStreamReadInt8(bs) if not carId or not numberlen or numberlen<0 then return end local plate_number = raknetBitStreamReadString(bs, numberlen) local typelen = raknetBitStreamReadInt8(bs) if not typelen or typelen<0 then return end local numType = raknetBitStreamReadString(bs, typelen) modules.vehicles.cache[carId] = { carID = carId
-or 0, number = plate_number or "", region = numType or "", } end if IS_MOBILE then if cmd == 84 then local unk1 = raknetBitStreamReadInt8(bs) local unk2 = raknetBitStreamReadInt8(bs) local len = raknetBitStreamReadInt16(bs) local encoded =
-raknetBitStreamReadInt8(bs) local string = encoded == 0 and raknetBitStreamReadString(bs, len) or raknetBitStreamDecodeString(bs, len + encoded) if MODULE.DEBUG then sampAddChatMessage('[ReceivePacket] {ffffff}' .. string, message_color) print(
-"[ReceivePacket] " .. string) end end else if cmd == 17 then raknetBitStreamIgnoreBits(bs, 32) local length = raknetBitStreamReadInt16(bs) local encoded = raknetBitStreamReadInt8(bs) local cmd = (encoded ~= 0) and raknetBitStreamDecodeString(bs,
-length + encoded) or raknetBitStreamReadString(bs, length) if NIO.taxi and type(cmd)=='string' then local ok,err=pcall(NIO.taxi.onCEF,cmd) if not ok then print('[Taxi Helper] CEF: '..tostring(err)) end end if MODULE.DEBUG then sampAddChatMessage('[ReceivePacket] {ffffff}' .. cmd, message_color) print("[ReceivePacket] " .. cmd) end if (cmd:find('findGame') and cmd:find(' документов","Найдите '))
+do
+    local function hasBits(bs, count)
+        return raknetBitStreamGetNumberOfUnreadBits(bs) >= count
+    end
+
+    local function readString(bs, length)
+        if not length or length < 0 or not hasBits(bs, length * 8) then return end
+        if length == 0 then return '' end
+        local ok, text = pcall(raknetBitStreamReadString, bs, length)
+        if ok and type(text) == 'string' then return text end
+    end
+
+    local function readText(bs)
+        if not hasBits(bs, 24) then return end
+        local length = raknetBitStreamReadInt16(bs)
+        local encoded = raknetBitStreamReadInt8(bs)
+        if not length or length < 0 or length > 65535 then return end
+        if encoded == 0 then return readString(bs, length) end
+        -- Encoded data can be shorter than its decoded text; cap the output buffer.
+        if not encoded or not hasBits(bs, 1) then return end
+        local ok, text = pcall(raknetBitStreamDecodeString, bs, length + 1)
+        if ok and type(text) == 'string' then return text end
+    end
+
+    addEventHandler('onReceivePacket', function(id, bs)
+        if id ~= 220 or not hasBits(bs, 16) then return end
+        raknetBitStreamReadInt8(bs)
+        local subtype = raknetBitStreamReadInt8(bs)
+        if subtype == 153 then
+            if not hasBits(bs, 32) then return end
+            local carId = raknetBitStreamReadInt16(bs)
+            raknetBitStreamIgnoreBits(bs, 8)
+            local number = readString(bs, raknetBitStreamReadInt8(bs))
+            if not carId or not number or not hasBits(bs, 8) then return end
+            local region = readString(bs, raknetBitStreamReadInt8(bs))
+            if not region then return end
+            modules.vehicles.cache[carId] = {carID=carId, number=number, region=region}
+        elseif subtype == 17 then
+            if not hasBits(bs, 32) then return end
+            raknetBitStreamIgnoreBits(bs, 32)
+            local cmd = readText(bs)
+            if not cmd then return end
+            local ok, captured = pcall(NIO.Notify.fromArizonaCEF, {id=17, text=cmd})
+            if ok and captured == true then return false end
+            if not ok then print('[Anti-Farm Helper] Arizona CEF notify capture error: '..tostring(captured)) end
+            if IS_MOBILE then return end
+            if MODULE.DEBUG then sampAddChatMessage('[ReceivePacket] {ffffff}' .. cmd, message_color) print("[ReceivePacket] " .. cmd) end
+            if (cmd:find('findGame') and cmd:find(' документов","Найдите '))
 then local auto_find_game_enabled = settings.features and settings.features.auto_find_game if ((not isMode('ins')) or (isMode('ins') and (settings.ins.hint_in_sort or auto_find_game_enabled))) then local find = cmd:match('%[.+%[(.+)%]%]') local nums
 = {} if not find then return end for n in find:gmatch("%d+") do table.insert(nums, tonumber(n)) end table.sort(nums) for i = 1, #nums do nums[i] = nums[i] + 1 end local result = table.concat(nums, ", ") sampAddChatMessage(
 "[Anti-Farm Helper | Ассистент] {ffffff}Правильные конверты: " .. result .. ". Считать их нужно слева направо", message_color) sampShowDialog(897124, 'Anti-Farm Helper - Ассистент', "Правильные конверты: " .. result ..
-".\nСчитать их нужно слева направо", '{009EFF}Закрыть', '', 0) end end end end end end) addEventHandler('onReceiveRpc', function(id, bs) if id == 123 then local carId = raknetBitStreamReadInt16(bs) local numLen = raknetBitStreamReadInt8(bs) if not carId or not numLen or numLen<0 then return end local
+".\nСчитать их нужно слева направо", '{009EFF}Закрыть', '', 0) end end
+        elseif IS_MOBILE and subtype == 84 and MODULE.DEBUG and hasBits(bs, 16) then
+            raknetBitStreamIgnoreBits(bs, 16)
+            local text = readText(bs)
+            if text then
+                sampAddChatMessage('[ReceivePacket] {ffffff}' .. text, message_color)
+                print("[ReceivePacket] " .. text)
+            end
+        end
+    end)
+end
+addEventHandler('onReceiveRpc', function(id, bs) if id == 123 then local carId = raknetBitStreamReadInt16(bs) local numLen = raknetBitStreamReadInt8(bs) if not carId or not numLen or numLen<0 then return end local
 plate_number = raknetBitStreamReadString(bs, numLen) modules.vehicles.cache[carId] = { carID = carId or 0, number = plate_number or "", type = "ARZ" } end end)
 -- =====================================================================
 -- RGB UI
@@ -9888,7 +9913,7 @@ fa.TRIANGLE_EXCLAMATION .. '##delete_helper', _, imgui.WindowFlags.NoResize + im
 'Также будут удалены все настройки и команды.') imgui.Separator() if AFH_UI.Components.Button(fa.CIRCLE_XMARK .. u8' Отмена##cancel_delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end imgui.SameLine() if
 AFH_UI.Components.Button(fa.TRASH_CAN .. u8' Удалить##delete_helper', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then delete_helper_data(true) end AFH_UI.Components.End() end end imgui.EndChild() end imgui.EndTabItem() end
 if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
-    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl and not MODULE.Main.openGraffiti and not MODULE.Main.openTaxi
+    local openReminder = MODULE.Main.openExtras and not MODULE.Main.openFastMap and not MODULE.Main.openGenrl and not MODULE.Main.openGraffiti
     MODULE.Main.openExtras = false
     MODULE.Main._root_tab = 'extras'
     if AFH_UI.Components.BeginTabBar('##AFH_EXTRA_TABS') then
@@ -9919,12 +9944,6 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
             else AFH_ADDONS.draw('graffiti_helper') end
             imgui.EndTabItem()
         end
-        if AFH_ADDONS.installed('taxi_helper') and AFH_UI.Components.BeginTabItem('Taxi Helper', nil, MODULE.Main.openTaxi and ffi.C.ImGuiTabItemFlags_SetSelected or 0) then
-            MODULE.Main.openTaxi = false
-            AFH_ADDONS.manage('taxi_helper', 'Taxi Helper')
-            if NIO.taxi then NIO.taxi.drawTab() else AFH_ADDONS.draw('taxi_helper') end
-            imgui.EndTabItem()
-        end
         if AFH_ADDONS.installed('chat_filter') and AFH_UI.Components.BeginTabItem(u8'Chat Cliner') then
             AFH_ADDONS.manage('chat_filter', 'Chat Cliner')
             if NIO.chatFilter then NIO.chatFilter.draw() else AFH_ADDONS.draw('chat_filter') end
@@ -9935,7 +9954,7 @@ if AFH_UI.Components.BeginTabItem(u8'Доп. функции', nil, MODULE.Main.openExtras 
                 local any = false
                 for _, module in ipairs({
                     {'reminder', 'Напоминалка'}, {'fast_map', 'Fast Map'},
-                    {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}, {'chat_filter', 'Chat Cliner'}, {'taxi_helper', 'Taxi Helper'}
+                    {'ultimate_genrl', 'Ultimate Genrl'}, {'graffiti_helper', 'Graffiti Helper'}, {'chat_filter', 'Chat Cliner'}
                 }) do
                     local id, title = module[1], module[2]
                     if not AFH_ADDONS.installed(id) then
@@ -13449,6 +13468,5 @@ end)()
 end)()
 
 
-function onScriptTerminate(script, game_quit) if script == thisScript() then pcall(AFH_DIAGNOSTICS.finish, game_quit or reload_script) end if script == thisScript() then if NIO.taxi then pcall(NIO.taxi.destroy) end if NIO.combat then pcall(NIO.combat.destroy) end if NIO.genrlDestroy then pcall(NIO.genrlDestroy) end if NIO.X.dirty then save_settings() end NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end if script == thisScript() and not game_quit and not reload_script then sampAddChatMessage('[Anti-Farm Helper] {ffffff}Хелпер неожиданно выгружен. Отчёты: moonloader/AFHCrashLogs (после загрузки /afhcrash).', message_color) if not IS_MOBILE then
-sampAddChatMessage('[Anti-Farm Helper] {ffffff}Используйте ' .. message_color_hex .. 'CTRL {ffffff}+ ' .. message_color_hex .. 'R {ffffff}чтобы перезапустить хелпер.', message_color) end end end
+function onScriptTerminate(script, game_quit) if script == thisScript() then pcall(AFH_DIAGNOSTICS.finish, game_quit or reload_script) end if script == thisScript() then if NIO.combat then pcall(NIO.combat.destroy) end if NIO.genrlDestroy then pcall(NIO.genrlDestroy) end if NIO.X.dirty then save_settings() end NIO_THEME.release_glass() end if script == thisScript() and NIO.fastMap and NIO.fastMap.destroy then NIO.fastMap.destroy() end if script == thisScript() and AFH_SETTINGS_SAVE_QUEUE and AFH_SETTINGS_SAVE_QUEUE.pending then flush_settings_save() end if script == thisScript() then flush_module_save_queue() end if script == thisScript() and NIO.Notify and NIO.Notify.orig_chat then sampAddChatMessage = NIO.Notify.orig_chat end end
 -- AFH file complete
