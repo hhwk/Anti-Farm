@@ -352,7 +352,7 @@ return function(host, say)
         if style == 5 then table.remove(out, 1) end
         return out
     end
-    local menuId, quantityId, timeout = 27852, 3011, 4500
+    local menuId, quantityId, timeout = 27853, 3011, 4500
     local restricted = {'куп', 'прода', 'обмен', 'переда', 'выброс', 'цен', 'оплат', 'стоим',
         'полож', 'сдать', 'пополн', 'пароль', 'password', 'авторизац'}
     local function stop(message)
@@ -475,13 +475,13 @@ end
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
 --============================================================================================
-script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6.1") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
+script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6.2") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
 'moonloader').font_flag require('lib.moonloader') local imgui = require('lib.afh_ui_compat') local AFH_UI = require 'lib.afh_ui_core'
 -- Guard SAMP natives used by render callbacks and startup code.
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.6.1'
+    local AFH_UPDATE_VERSION = '1.8.6.2'
     AFH_DIAGNOSTICS = require('lib.afh_diagnostics')
     pcall(AFH_DIAGNOSTICS.start, worked_dir, AFH_UPDATE_VERSION)
     local backupCreated = {}
@@ -6579,7 +6579,7 @@ MONET_GTASA_BASE then
 -- monetloader x32 fpsunlock by @bymaga0
 memory.setint8(MONET_GTASA_BASE + 0x5E49EE, 0x00, true) memory.setint8(MONET_GTASA_BASE + 0x5E49EE + 1, 0xBF, true) end sampAddChatMessage('[Anti-Farm Helper] {ffffff}Загрузка хелпера успешно завершена!', message_color) show_notify('info',
 'Anti-Farm Helper', "Загрузка хелпера успешно завершена!", 3000) print('Полная загрузка хелпера успешно завершена!')
-    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.6.1 loaded') local keyMessage = (
+    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.6.2 loaded') local keyMessage = (
 hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или ') sampAddChatMessage('[Anti-Farm Helper] {ffffff}Для открытия меню хелпера ' .. (keyMessage or '') ..
 'введите команду ' .. message_color_hex .. '/helper', message_color) if IS_MOBILE and modules.player.data.nick ~= '' then CHECK_ID = true sampSendChat('/id ' .. modules.player.data.nick) end
     pcall(AFH_DIAGNOSTICS.stage, 'running')

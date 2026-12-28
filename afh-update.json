@@ -1,8 +1,8 @@
 {
-  "version": "1.8.6.1",
+  "version": "1.8.6.2",
   "download_url": "https://raw.githubusercontent.com/hhwk/Anti-Farm/main/Anti-Farm-Helper.lua",
-  "sha256": "e57474fa854de3591f8a0cca5a0e58991bbfdaf1d07e72726f26d57862319e24",
-  "changelog": "Исправлено отображение текста при сбое загрузки текстуры шрифтов.\nЗащищена фоновая проверка обновлений от ошибок рабочего потока Lua.\nДобавлена поддержка четырёхчастных версий ядра.",
+  "sha256": "6768aac3a839a6e5f0c47847370b35bbcf7279df267f55156f0ecb9b8bddec89",
+  "changelog": "Исправлена команда /quikgun после обновления меню оружия.",
   "addons": {
     "chat_filter": {
       "api": 1,
