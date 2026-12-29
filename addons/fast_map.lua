@@ -1,5 +1,5 @@
 -- AFH addon fast_map
--- AFH_ADDON_VERSION: 1.2.0
+-- AFH_ADDON_VERSION: 1.3.0
 return {
     ["lib.afh_game_map"] = function(...)
 -- Build the overlay from the radar TXDs selected by the running ModLoader session.
@@ -372,6 +372,7 @@ local DEFAULT_CONFIG = {
         enlargedMapSize = 0,  -- 0=60%, 1=70%, 2=80%, 3=90%
         mapOpacity = 100,  -- 0-100%
         mapWorld = 1, -- 0=Vice City, 1=San Andreas
+        showToyPoints = true,
         showTheftPoints = true,
         showGangZones = false,  -- Show gang zones/turfs on map
         showFlashingZones = true
@@ -389,6 +390,105 @@ local function updateMapWorld()
     MAP_SIZE = MAP_HALF * 2
 end
 updateMapWorld()
+
+-- AHER / ARZ Wiki, 29.12.2026. Visible marker centres, approximate SA X/Y.
+-- https://arz-wiki.com/wp-content/uploads/2026/12/arz-rp-elki-karta.webp
+-- Static overlay only. No fake Z values or user bookmark edits.
+local TOY_POINTS = {
+    {-1472,2619}, {-2459,2518}, {1887,2363}, {2502,2351}, {-2445,2321}, {2574,2309},
+    {1578,2262}, {-2621,2244}, {-2487,2232}, {2779,2220}, {1730,2119}, {1049,2042},
+    {1611,1958}, {2064,1928}, {1568,1905}, {2464,1768}, {996,1732}, {2507,1684},
+    {1053,1672}, {2521,1595}, {2474,1536}, {-2692,1411}, {-1687,1333}, {-1715,1280},
+    {-2168,1208}, {-2549,1137}, {-1949,1113}, {-1811,1083}, {1082,1071}, {-2440,1047},
+    {-2321,1030}, {-1935,1000}, {1673,964}, {1916,958}, {-2406,952}, {1997,952},
+    {-1754,946}, {-2283,922}, {-2125,911}, {1411,887}, {-2044,881}, {2793,875},
+    {-2764,827}, {-2082,792}, {1973,750}, {2545,744}, {1406,672}, {-2101,661},
+    {-2120,434}, {1711,422}, {-1711,399}, {-1725,292}, {-2692,274}, {-2759,232},
+    {-1954,184}, {-2030,178}, {-2116,172}, {300,89}, {-2754,77}, {-2130,18},
+    {253,18}, {-2716,-6}, {-1858,-18}, {-2073,-42}, {248,-60}, {-2020,-78},
+    {358,-89}, {296,-113}, {-2268,-137}, {148,-179}, {205,-179}, {81,-185},
+    {-977,-214}, {191,-244}, {305,-244}, {-2397,-256}, {38,-268}, {-2788,-274},
+    {1053,-298}, {-133,-316}, {-2759,-357}, {672,-453}, {610,-506}, {858,-595},
+    {96,-601}, {701,-625}, {634,-631}, {-2116,-744}, {1030,-744}, {791,-863},
+    {-2092,-887}, {610,-935}, {963,-941}, {2011,-970}, {1044,-1000}, {1206,-1000},
+    {2064,-1000}, {2135,-1018}, {-1944,-1024}, {1282,-1030}, {2269,-1042}, {1845,-1054},
+    {987,-1060}, {829,-1066}, {2721,-1066}, {2254,-1113}, {1177,-1119}, {1258,-1125},
+    {744,-1137}, {1459,-1155}, {2760,-1185}, {-1477,-1191}, {601,-1197}, {2335,-1262},
+    {2845,-1280}, {815,-1351}, {2183,-1351}, {443,-1363}, {768,-1435}, {2173,-1441},
+    {215,-1447}, {-1682,-1453}, {2750,-1482}, {720,-1494}, {2536,-1494}, {486,-1518},
+    {2192,-1530}, {396,-1548}, {672,-1548}, {-71,-1572}, {2402,-1572}, {2660,-1595},
+    {305,-1607}, {2750,-1607}, {2231,-1625}, {2240,-1697}, {2660,-1768}, {2259,-1774},
+    {2569,-1774}, {2493,-1780}, {1273,-1798}, {529,-1822}, {1220,-1822}, {1864,-1833},
+    {1478,-1851}, {1907,-1881}, {248,-1893}, {1826,-1893}, {1668,-1923}, {396,-1929},
+    {1721,-1947}, {1930,-2012}, {1926,-2125}, {-1415,-2143}, {2307,-2298}, {-2192,-2316},
+    {-2154,-2381}, {2436,-2423}, {-2178,-2435}, {2674,-2447}, {-2111,-2494},
+}
+local toyTexture
+local function loadToyTexture()
+    -- RGB samples around the marker at (830,438). Build a small round
+    -- sprite in the map cache using a transparent edge and a 1px margin.
+    local rgb = ([[
+413d57433e4f473e4a4e414c53424c69535f755d67725a62735b6377636c83727a8679847c737f7a73837c768a
+3c364c443b454a3b40442d3245222b54253055212c541f28511d275727335b333e7355617965726052654e435c
+463c5148363f482b304b1c235617216618257723307b2530711e286e212d581623582633664353503b50453853
+513f574a2a3a4d19246616268a2837ad3a4abd4454c24753b7414ba93e498c2f3a6d2230541f314b2c44483959
+58445d4b1f335f15278d2639c14558d95362d8505cd44f58d24f56cd4f57b945519937485e172d431b36463556
+5c445e511b316d162ab0364bda5161de5662eb696eee7579ef7378e35b62d24c59bf485b791e394917333a2749
+553d57541c347f2339c34257e35364f66e77ff959affaab0ff9fa5fe767fe05361cb495e8f29444d14313e2647
+513b554b182c822b3dca4a5ce05363f97881ffa6adffbfc9ffb1bcff828de15665cf4a629b304b51132f422443
+503c534d1d2d812f3fbe4557d34a5aec6b76ff8e99ffa3b1ff9aa5f2707cd8525fcb4c62952f4a4f1431422443
+5d4d604e212e6a1d29a83c4cc04352dc5364ec5e6eee6372e55a66de535dd85460b4435a76203b481534412a4b
+5d5162542e3853141b7f2933b04552c74a59da5161de535fd64e5ad4525eb7455387283f560f2c492040453357
+5d556850363f471b1f57192073222b9536429f3743a43a45a1394393343f7c27365f19334f1a3a4c2b514b3c63
+5e586a4f41484c303352282d58212858151e5d121e61141e6119244d0d1a460f224b1b36522c504e355d4c3e69
+5e5b6e49414b47393e5f474d5f41465a343c5329335528335c313d512e3c44273c442b484e3b5f493963473e6a
+5d5c6e47434e4942476c606670616879656e76606a785f6c78637174667662586d554c68524a6d4d456c4f4971
+]]):gsub('%s+', '')
+    local pixels = {string.char(0,0,2,0,0,0,0,0,0,0,0,0,16,0,16,0,32,40)}
+    for y=0,15 do
+        for x=0,15 do
+            local dx,dy=x-7,y-7
+            local a=math.min(1,math.max(0,6.95-math.sqrt(dx*dx+dy*dy)))
+            local n=(y*15+x)*6+1
+            if a>0 then
+                local r,g,b=rgb:sub(n,n+5):match('(..)(..)(..)')
+                pixels[#pixels+1]=string.char(tonumber(b,16),tonumber(g,16),tonumber(r,16),math.floor(a*255+0.5))
+            else
+                pixels[#pixels+1]=string.char(0,0,0,0)
+            end
+        end
+    end
+    local path=getWorkingDirectory()..'/config/AntiFarmMap/toy_pin_v1.tga'
+    local file=io.open(path,'wb')
+    if not file then return end
+    local ok=file:write(table.concat(pixels))
+    if file:close() and ok then return imgui.CreateTextureFromFile(path) end
+end
+
+local function drawToys(dl, project, left, top, width, height, zoom)
+    local half = zoom and 8 or math.max(4,math.min(7,math.floor(width/145+0.5)))
+    local tl,tr,br,bl = imgui.ImVec2(0,0),imgui.ImVec2(1,0),imgui.ImVec2(1,1),imgui.ImVec2(0,1)
+    local white = imgui.GetColorU32Vec4(imgui.ImVec4(1,1,1,1))
+    for _,point in ipairs(TOY_POINTS) do
+        local x,y=project(point)
+        if x>=left+half and x<=left+width-half and y>=top+half and y<=top+height-half then
+            if toyTexture then
+                -- The source centre is texel (7.5,7.5) on a 16x16 texture.
+                local x0,y0=x-half*15/16,y-half*15/16
+                local x1,y1=x0+2*half,y0+2*half
+                dl:AddImageQuad(toyTexture,imgui.ImVec2(x0,y0),imgui.ImVec2(x1,y0),
+                    imgui.ImVec2(x1,y1),imgui.ImVec2(x0,y1),tl,tr,br,bl,white)
+            else
+                -- Some AFH renderers only support BMP/PNG.
+                local pos=imgui.ImVec2(x,y)
+                dl:AddCircleFilled(pos,half*0.86,0xFF27134B,16)
+                dl:AddCircleFilled(pos,half*0.62,0xFF5341CC,16)
+                dl:AddCircleFilled(pos,half*0.4,0xFF6754E4,16)
+                dl:AddCircleFilled(pos,half*0.21,0xFFC9BFFF,12)
+            end
+        end
+    end
+end
 
 local THEFT_POINTS = {
     {-2648.022, 86.888, 4.074},
@@ -1069,6 +1169,10 @@ local function drawMap(frame)
     -- Load textures
     map_img = vcPath and imgui.CreateTextureFromFile(vcPath)
     sa_img = saPath and imgui.CreateTextureFromFile(saPath)
+    if sa_img then
+        local ok,texture = pcall(loadToyTexture)
+        if ok and texture and texture ~= 0 and texture ~= ffi.NULL then toyTexture = texture end
+    end
     
     if not selectedTexture(config.settings.mapWorld) then
         mapChat(mapUtf8("{FF8080}[Карта] Не удалось загрузить текстуры карты."), -1)
@@ -1164,6 +1268,17 @@ local function drawMap(frame)
                  angle, mapAlpha, {math.floor(winPosX), math.floor(winPosY), math.floor(winPosX + winW), math.floor(winPosY + winH)})
     drawGangZones(draw_list, sizeMap, offsetX, offsetY, winPosX, winPosY, winSize, centerX, centerY, angle)
     
+    -- Project both bookmarks and toys with the same zoom, offset and rotation.
+    local function projectPoint(point)
+        local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
+        local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
+            winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
+        return v[1] + centerX, v[2] + centerY
+    end
+    if config.settings.mapWorld == 1 and config.settings.showToyPoints ~= false then
+        drawToys(draw_list, projectPoint, winPosX, winPosY, winW, winH, zoomActive)
+    end
+
     -- Draw path - connected line with small dots
     local LINE_COLORS = {
         imgui.ImVec4(1, 0, 0, 1),       -- Red
@@ -1411,10 +1526,7 @@ local function drawMap(frame)
             local bounds = glyph and imgui.CalcTextSize(glyph)
             local color = imgui.GetColorU32Vec4(imgui.ImVec4(layer[4], layer[5], layer[6], 1))
             for _, point in ipairs(layer[2]) do
-                local mx, my = MAP_HALF + point[1], MAP_HALF - point[2]
-                local v = rotateVector({winPosX + mx * sizeMap / MAP_SIZE - offsetX - centerX,
-                    winPosY + my * sizeMap / MAP_SIZE - offsetY - centerY}, angle)
-                local px, py = v[1] + centerX, v[2] + centerY
+                local px, py = projectPoint(point)
                 if px >= winPosX + radius and px <= winPosX + winW - radius
                     and py >= winPosY + radius and py <= winPosY + winH - radius then
                     local pos = imgui.ImVec2(px, py)
@@ -1585,6 +1697,16 @@ function R.drawTab()
         end
         imgui.Spacing()
 
+        local toysVisible = imgui.new.bool(config.settings.showToyPoints ~= false)
+        if AFH_UI.Components.Checkbox(mapUtf8('Ёлочные игрушки'), toysVisible) then
+            config.settings.showToyPoints = toysVisible[0]
+            saveConfig()
+        end
+        if imgui.IsItemHovered() then
+            AFH_UI.Components.SetTooltip(mapUtf8('Сан-Андреас. Красные точки с карты AHER показывают примерные места появления игрушек.'))
+        end
+        imgui.Spacing()
+
         if AFH_UI.Components.Button(mapUtf8('Убрать маршрут')) then clearRoute() end
         imgui.Spacing()
 
@@ -1597,8 +1719,8 @@ function R.wantedKeyConflict(key)
     return (config.settings.enabled and tonumber(config.settings.mapKey) == key)
 end
 function R.destroy()
-    for _, texture in pairs({map_img, sa_img}) do pcall(imgui.ReleaseTexture, texture) end
-    map_img, sa_img = nil, nil
+    for _, texture in pairs({map_img, sa_img, toyTexture}) do pcall(imgui.ReleaseTexture, texture) end
+    map_img, sa_img, toyTexture = nil, nil, nil
     texturesAttempted = false
 end
 imgui.OnFrame(function() return window_state[0] and config.settings.enabled and host.spawned and host.spawned() end, drawMap)
