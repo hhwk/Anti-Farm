@@ -475,13 +475,13 @@ end
 --============================================================================================
 -- [01 ЗАПУСК, ЗАВИСИМОСТИ И UPDATER]
 --============================================================================================
-script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6.2") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
+script_name("Anti-Farm Helper") script_description("Anti-Farm Helper | 1.8.6.3") script_author("Nikitos...") script_version("0.5") local worked_dir = getWorkingDirectory():gsub('\\','/') local IS_MOBILE = MONET_VERSION ~= nil local font_flag = require(
 'moonloader').font_flag require('lib.moonloader') local imgui = require('lib.afh_ui_compat') local AFH_UI = require 'lib.afh_ui_core'
 -- Guard SAMP natives used by render callbacks and startup code.
 -- sampIsLocalPlayerSpawned (opcode 0B61) may throw while SAMP is not ready.
 local function afhIsLocalPlayerSpawnedSafe() local available_ok, available = pcall(isSampAvailable) if not available_ok or not available then return false end local spawned_ok, spawned = pcall(sampIsLocalPlayerSpawned) return spawned_ok and spawned
 == true end do
-    local AFH_UPDATE_VERSION = '1.8.6.2'
+    local AFH_UPDATE_VERSION = '1.8.6.3'
     AFH_DIAGNOSTICS = require('lib.afh_diagnostics')
     pcall(AFH_DIAGNOSTICS.start, worked_dir, AFH_UPDATE_VERSION)
     local backupCreated = {}
@@ -6579,7 +6579,7 @@ MONET_GTASA_BASE then
 -- monetloader x32 fpsunlock by @bymaga0
 memory.setint8(MONET_GTASA_BASE + 0x5E49EE, 0x00, true) memory.setint8(MONET_GTASA_BASE + 0x5E49EE + 1, 0xBF, true) end sampAddChatMessage('[Anti-Farm Helper] {ffffff}Загрузка хелпера успешно завершена!', message_color) show_notify('info',
 'Anti-Farm Helper', "Загрузка хелпера успешно завершена!", 3000) print('Полная загрузка хелпера успешно завершена!')
-    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.6.2 loaded') local keyMessage = (
+    print('[Anti-Farm Helper] Anti-Farm Helper 1.8.6.3 loaded') local keyMessage = (
 hotkey_ok and settings.binds.mainmenu) and ('нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или ') sampAddChatMessage('[Anti-Farm Helper] {ffffff}Для открытия меню хелпера ' .. (keyMessage or '') ..
 'введите команду ' .. message_color_hex .. '/helper', message_color) if IS_MOBILE and modules.player.data.nick ~= '' then CHECK_ID = true sampSendChat('/id ' .. modules.player.data.nick) end
     pcall(AFH_DIAGNOSTICS.stage, 'running')
@@ -9700,7 +9700,7 @@ cmd_array = (isManage and modules.commands.data.commands_manage.my or modules.co
 '##compact_cmd_search', u8('Поиск команды или описания'), MODULE.Main._compact_search, 128) imgui.PopItemWidth() local needle = u8:decode(ffi.string(MODULE.Main._compact_search)):rlower() if imgui.BeginChild('##' .. (isManage and 1 or 2), imgui.
 ImVec2(0, 278 * settings.ui.dpi), true) then imgui.Columns(3) imgui.CenterColumnText(u8"Команда") imgui.SetColumnWidth(-1, 130 * settings.ui.dpi) imgui.NextColumn() imgui.CenterColumnText(u8"Описание") imgui.SetColumnWidth(-1, math.max(160 * settings
 .ui.dpi, imgui.GetWindowContentRegionWidth() - 240 * settings.ui.dpi)) imgui.NextColumn() imgui.CenterColumnText(u8"Действие") imgui.SetColumnWidth(-1, 100 * settings.ui.dpi) imgui.Columns(1) imgui.Separator() if isManage then imgui.Columns(3) imgui.
-CenterColumnText(u8"/fcleaner [кол-во дней]") imgui.NextColumn() imgui.CenterColumnText(u8"Уволить неактивных членов организации") imgui.NextColumn() imgui.CenterColumnText(u8"Недоступно") imgui.Columns(1) imgui.Separator() imgui.Columns(3) imgui.
+CenterColumnText(u8"/fcleaner [кол-во дней]") imgui.NextColumn() imgui.CenterColumnText(u8"Автоматически уволить неактивных членов организации") imgui.NextColumn() imgui.CenterColumnText(u8"Доступно") imgui.Columns(1) imgui.Separator() imgui.Columns(3) imgui.
 CenterColumnText(u8"/spcar") imgui.NextColumn() imgui.CenterColumnText(u8"Заспавнить транспорт организации") imgui.NextColumn() imgui.CenterColumnText(u8"Недоступно") imgui.Columns(1) imgui.Separator() end for index, command in ipairs(cmd_array) do
 local matches = needle == '' or tostring(command.cmd):rlower():find(needle, 1, true) or tostring(command.description):rlower():find(needle, 1, true) if matches then imgui.Columns(3) if command.enable then imgui.CenterColumnText('/' .. nioUiUtf8(
 command.cmd)) else imgui.CenterColumnTextDisabled('/' .. nioUiUtf8(command.cmd)) end imgui.NextColumn() NIO_SIMPLE_UI.bindDescription(command) imgui.NextColumn() imgui.Text('  ') imgui.SameLine() if AFH_UI.Components.SmallButton((command.enable and fa.TOGGLE_ON or fa.TOGGLE_OFF) .. '##' .. index) then command.enable = not command.enable save_module('commands') if command.enable then
@@ -13166,7 +13166,7 @@ function X.awaitWanted(token,id,nick)
  if NIO.RP.isActive(token) then X.note('Розыск не подтверждён. Погоня не запущена.') end
  return false
 end
-function X.tick() NIO.Safe.expire()
+function X.tick() NIO.Safe.expire() NIO.Safe.tickCleaner()
  if X.serverCheck and getGameTimer()>=X.serverCheck then
     X.serverCheck=nil
     if X.autoProfile() then return end
@@ -13256,8 +13256,8 @@ end)()
   local m=MODULE.Main
   if m._stats_pending and os.clock()-(m._stats_requested_at or 0)>15 then m._stats_pending=false m._stats_last_request=nil end
   if A.offer_active and (os.clock()>=(A.offer_until or 0) or (S.offer and not X.valid(S.offer))) then smartOfferReset() S.offer=nil end
-  if S.cleaner and (not S.leader() or not live(S.cleaner,S.cleaner.phase=='review' and 90000 or 15000)) then
-   S.cleaner=nil S.note('/fcleaner остановлен. Для нового списка повторите запрос.')
+  if S.cleaner and (not S.leader() or not live(S.cleaner,15000)) then
+   S.stopCleaner('Истёк таймаут или потеряны права.')
   end
   if S.rank and (not S.leader() or not live(S.rank,12000)) then S.rank=nil end
   if S.doc and not live(S.doc,10000) then S.doc=nil end
@@ -13323,24 +13323,31 @@ end)()
   S.rank={who=who,phase='menu',at=getGameTimer()}
   if not S.send('/lmenu') then S.rank=nil end
  end
+ function S.stopCleaner(reason)
+  local c=S.cleaner
+  S.cleaner=nil
+  S.note('/fcleaner: '..reason..(c and (' Отправлено увольнений: '..(c.sent or 0)..'.') or ''))
+ end
+ function S.tickCleaner()
+  local c=S.cleaner
+  if not c or c.phase~='next' or not S.leader() then return end
+  if getGameTimer()-c.at<2000 or sampIsDialogActive() or isGamePaused() or (type(sampIsChatInputActive)=='function' and sampIsChatInputActive()) then return end
+  local nick=c.queue[c.index]
+  if not nick then S.stopCleaner('Очередь завершена.') return end
+  c.nick=nick c.phase='reason' c.at=getGameTimer()
+  if not S.send('/uninviteoff '..nick) then S.stopCleaner('Не удалось отправить команду для '..nick..'.') end
+ end
  function S.clean(arg)
   S.expire()
   local v=clean(arg)
-  if v=='cancel' then S.cleaner=nil S.note('/fcleaner остановлен.') return end
+  if v=='cancel' then S.stopCleaner('Остановлен.') return end
   if not S.leader() then S.note('Требуется ранг от 9.') return end
-  local name=v:match('^confirm%s+([%w_]+)$')
-  local c=S.cleaner
-  if name then
-   if not c or c.phase~='review' or not c.users[name] then S.note('Запрос устарел или ник не найден. Повторите /fcleaner [дни].') return end
-   c.phase='reason' c.nick=name c.at=getGameTimer()
-   if not S.send('/uninviteoff '..name) then S.cleaner=nil end
-   return
-  end
   local days=v:match('^%d+$') and tonumber(v)
   if not days or days<=0 or days>2147483647 then S.note('/fcleaner [целое число дней от 1] или /fcleaner cancel') return end
-  if S.rank or c then S.note('Есть незавершённое действие. Для отмены списка введите /fcleaner cancel.') return end
-  S.cleaner={phase='menu',days=days,at=getGameTimer(),users={},pages=0}
-  if not S.send('/lmenu') then S.cleaner=nil end
+  if S.rank or S.cleaner then S.note('Есть незавершённое действие. Для отмены введите /fcleaner cancel.') return end
+  if sampIsDialogActive() or isGamePaused() then S.note('Сначала закройте диалог или паузу.') return end
+  S.cleaner={phase='menu',days=days,at=getGameTimer(),users={},pages=0,sent=0}
+  if not S.send('/lmenu') then S.stopCleaner('Не удалось открыть меню.') end
  end
  function S.staffDialog(id,style,caption,body)
   local title,text=clean(caption),clean(body)
@@ -13362,18 +13369,24 @@ end)()
    return true
   end
   if not c then return false end
-  if c.phase=='review' then return false end
+  if id<0 or id==65535 then return false end
+  if c.phase=='next' then S.stopCleaner('Открыт посторонний диалог.') return false end
   if c.phase=='reason' then
-   S.cleaner=nil
    local reason='Пропал из штата ('..c.users[c.nick]..' дней не в игре)'
    local target=(title..' '..text):match('%f[%w_]'..c.nick..'%f[^%w_]')
    if style==1 and text:find('Укажите причину.-увольнения.-игрока из фракции') and target then
-    return sampSendDialogResponse(id,1,0,reason)~=false
+    local ok,result=pcall(sampSendDialogResponse,id,1,0,reason)
+    if ok and result~=false then
+     c.sent=c.sent+1 c.index=c.index+1 c.nick=nil c.phase='next' c.at=getGameTimer()
+     return true
+    end
+    S.stopCleaner('Не удалось отправить ответ диалога.') return false
    end
-   S.note('Проверьте адресата вручную. '..c.nick..' - '..reason)
+   S.stopCleaner('Не совпал адресат или окно увольнения: '..c.nick..'.')
    return false
   end
-  if not list then S.cleaner=nil return false end
+  if not list then S.stopCleaner('Неожиданный диалог при сборе списка.') return false end
+  c.at=getGameTimer()
   if c.phase=='menu' or c.phase=='members' then
    local item=c.phase=='menu' and 'Управление членами организации' or 'Игроки оффлайн'
    local idx=pick(text,style,function(v) return v:find(item,1,true) end)
@@ -13393,14 +13406,14 @@ end)()
    if c.pages>=50 or not reply(id,nextPage) then S.cleaner=nil S.note('Список неполный. Действие отменено.') return false end
    return true
   end
-  c.phase='review' c.at=getGameTimer()
-  sampSendDialogResponse(id,0,0,'')
-  if not next(c.users) then S.cleaner=nil S.note('Нет сотрудников по заданному порогу.') return true end
+  local ok,result=pcall(sampSendDialogResponse,id,0,0,'')
+  if not ok or result==false then S.stopCleaner('Не удалось закрыть список.') return false end
+  if not next(c.users) then S.stopCleaner('Нет сотрудников по заданному порогу.') return true end
   local names={}
   for n in pairs(c.users) do names[#names+1]=n end
   table.sort(names)
-  for _,n in ipairs(names) do S.note(n..' - '..c.users[n]..' дн.') end
-  S.note('90 сек. Для одного сотрудника /fcleaner confirm Ник. Отмена /fcleaner cancel.')
+  c.queue=names c.index=1 c.phase='next' c.at=getGameTimer()
+  S.note(('Найдено: %d. Автоматическое увольнение. Отмена: /fcleaner cancel.'):format(#names))
   return true
  end
  function S.theft(heading,body,list)
